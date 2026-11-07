@@ -1019,11 +1019,22 @@ body.dark-theme .icon-moon {
     gap: 8px;
   }
 
+  /* Nagłówki tabeli mają nowrap: tu przyciski mogą zawinąć tekst, żeby przy
+     powiększonej czcionce w telefonie nie wychodziły poza ekran */
   .menu-table .mobile-select-row th {
-    flex: 1;
+    flex: 1 1 0;
+    min-width: 0;
     display: block;
     padding: 0;
     border: 0;
+    white-space: normal;
+  }
+
+  .mobile-toggle-btn {
+    height: 100%;
+    padding: 8px 10px;
+    line-height: 1.2;
+    text-align: center;
   }
 
   .menu-table .mobile-select-row th:empty {
@@ -1262,6 +1273,17 @@ body.dark-theme .icon-moon {
   border-left: 4px solid var(--soup);
   border-radius: var(--radius);
   background: var(--surface-2);
+}
+
+/* Bardzo wąski ekran (np. telefon z powiększoną czcionką): cena pod nazwą */
+@media (max-width: 340px) {
+  .stat-row {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      "main"
+      "price"
+      "sum";
+  }
 }
 
 .stat-main-dish {
@@ -2111,6 +2133,26 @@ body.dark-theme .app-toast {
   white-space: nowrap;
 }
 
+/* Na telefonie plakietka z miesiącem idzie pod tytuł: obok niego zabierała
+   opisowi prawie całą szerokość (tekst po 1-2 słowa w linii) */
+@media (max-width: 600px) {
+  .area-menu .panel-head {
+    flex-wrap: wrap;
+    row-gap: 8px;
+  }
+
+  .area-menu .panel-head > div {
+    flex: 1 1 calc(100% - 54px);
+    min-width: 0;
+  }
+
+  .area-menu .panel-head .month-badge {
+    order: 3;
+    margin-left: 54px;
+    align-self: flex-start;
+  }
+}
+
 .menu-hint {
   margin: -6px 0 12px;
   color: var(--muted);
@@ -2404,6 +2446,23 @@ body.dark-theme .app-toast {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+}
+
+/* Informacja o prywatności w stopce */
+.privacy-note {
+  max-width: 640px;
+  margin: 16px auto 0;
+  text-align: left;
+}
+
+.privacy-note summary {
+  cursor: pointer;
+  text-align: center;
+  color: var(--muted);
+}
+
+.privacy-note p {
+  margin: 8px 0 0;
 }
 
 /* Czego dziecko nie je (CZĘŚĆ 18 w script.js) */

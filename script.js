@@ -107,6 +107,68 @@ const ErrorReporter = (function () {
   return { report };
 })();
 
+// Anonimowe liczniki użycia funkcji (log_event.php, widać je w stats.php). Wysyłamy
+// tylko nazwy zdarzeń z listy (np. „deklaracja_pdf”), każde najwyżej raz na wizytę:
+// bez treści, danych dziecka, identyfikatora urządzenia i ciasteczek. Dzięki nim
+// wiadomo, z czego rodzice korzystają i gdzie coś im nie działa.
+const UsageCounter = (function () {
+  const counted = new Set();
+  let pending = [];
+  let timer = null;
+
+  function flush() {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    if (!pending.length) return;
+    const events = pending;
+    pending = [];
+    try {
+      fetch('log_event.php', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        keepalive: true,
+        body: JSON.stringify({ events, page: location.pathname })
+      }).catch(() => {});
+    } catch (e) {
+      // liczniki nie mogą psuć strony
+    }
+  }
+
+  function count(name) {
+    if (!name || counted.has(name)) return;
+    counted.add(name);
+    pending.push(name);
+    if (!timer) timer = setTimeout(flush, 4000);
+  }
+
+  count('wizyta');
+  if ((window.matchMedia && matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true) {
+    count('start_z_ikony');
+  }
+
+  // Rodzic wychodzi albo chowa kartę: wysyłamy zaległe liczniki od razu
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'hidden') return;
+    if (!counted.has('menu_pokazane')) count('wizyta_bez_menu');
+    flush();
+  });
+  window.addEventListener('pagehide', flush);
+
+  // Linki i przyciski z data-usage="nazwa" liczą się same
+  document.addEventListener('click', event => {
+    const target = event.target && event.target.closest ? event.target.closest('[data-usage]') : null;
+    if (target) count(target.dataset.usage);
+  }, true);
+
+  return { count };
+})();
+
+function countUsage(name) {
+  UsageCounter.count(name);
+}
+
 // ============================================
 // CZĘŚĆ 1: ZMIENNE GLOBALNE I ELEMENTY DOM
 // ============================================
@@ -429,6 +491,7 @@ function loadHistory() {
       } else {
         autoOpenPending = false;
         historySection.classList.add('d-none');
+        if (data.error) countUsage('problem_historia');
         if (toggleDebugCheckbox.checked && data.error) {
           debugBox.innerHTML = '⚠️ Historia: ' + data.error;
           debugBox.classList.remove('d-none');
@@ -438,6 +501,7 @@ function loadHistory() {
     .catch(error => {
       autoOpenPending = false;
       historySection.classList.add('d-none');
+      countUsage('problem_historia');
       if (toggleDebugCheckbox.checked) {
         console.warn('Historia niedostępna:', error);
       }
@@ -541,6 +605,7 @@ expandHistoryBtn.addEventListener('click', () => {
 });
 
 window.loadFromHistory = function(id) {
+  countUsage('menu_z_listy');
   const item = historyData.find(h => h.id === id);
   if (item) openHistoryItem(item, true);
 };
@@ -752,10 +817,12 @@ function uploadAndConvert(file) {
         }
         document.getElementById('warningBox').classList.remove('d-none');
         loadingSpinner.classList.add('d-none');
+        countUsage('problem_plik');
         return;
       }
       
       if (data.Successful) {
+        countUsage('menu_z_pliku');
         convertedTextarea.value = text;
         if (toggleDebugCheckbox.checked) {
           debugBox.innerHTML += '<br>✅ Plik został pomyślnie przekonwertowany';
@@ -770,6 +837,7 @@ function uploadAndConvert(file) {
           }
         }
         // Serwer podaje konkretny powód (np. nieobsługiwany format, nieczytelne zdjęcie)
+        countUsage('problem_plik');
         const warningBox = document.getElementById('warningBox');
         warningBox.textContent = data.Error || 'Zawartość pliku nie jest zgodna z oczekiwaniami!';
         warningBox.classList.remove('d-none');
@@ -779,6 +847,7 @@ function uploadAndConvert(file) {
       if (toggleDebugCheckbox.checked) {
         debugBox.innerHTML += '<br>❌ Błąd podczas przesyłania pliku: ' + error.message;
       }
+      countUsage('problem_plik');
       document.getElementById('warningBox').classList.remove('d-none');
     })
     .finally(() => {
@@ -811,14 +880,53 @@ function updateDishVisualState(cell, isChecked) {
 // bez niego rok wyliczamy jak dawniej z dzisiejszej daty
 let menuYearFromFile = null;
 
+// Dni ustawowo wolne (DD.MM): szkoła jest zamknięta, więc ich brak w jadłospisie
+// to nie błąd. Wielkanoc według algorytmu Meeusa/Jonesa/Butchera.
+function polishHolidays(year) {
+  const a = year % 19;
+  const b = Math.floor(year / 100);
+  const c = year % 100;
+  const d = Math.floor(b / 4);
+  const e = b % 4;
+  const f = Math.floor((b + 8) / 25);
+  const g = Math.floor((b - f + 1) / 3);
+  const h = (19 * a + b - d - g + 15) % 30;
+  const i = Math.floor(c / 4);
+  const k = c % 4;
+  const l = (32 + 2 * e + 2 * i - h - k) % 7;
+  const m = Math.floor((a + 11 * h + 22 * l) / 451);
+  const month = Math.floor((h + l - 7 * m + 114) / 31);
+  const day = ((h + l - 7 * m + 114) % 31) + 1;
+  const afterEaster = days => {
+    const date = new Date(year, month - 1, day + days);
+    return `${pad2(date.getDate())}.${pad2(date.getMonth() + 1)}`;
+  };
+  const fixed = ['01.01', '06.01', '01.05', '03.05', '15.08', '01.11', '11.11', '25.12', '26.12'];
+  if (year >= 2025) fixed.push('24.12'); // Wigilia jest wolna od 2025 roku
+  return new Set([...fixed, afterEaster(1), afterEaster(60)]); // poniedziałek wielkanocny, Boże Ciało
+}
+
+// Parser zgłasza brakujące dni robocze; święta pomijamy (także w jadłospisach już zapisanych na liście)
+function dropHolidayWarnings(warnings, year) {
+  const holidays = polishHolidays(year || new Date().getFullYear());
+  return (warnings || []).map(text => {
+    const match = String(text).match(/^Brak w jadłospisie: (.+?)\. (Te dni.*)$/);
+    if (!match) return text;
+    const days = match[1].split(/,\s*/).filter(dayLabel => !holidays.has(dayLabel.trim()));
+    return days.length ? `Brak w jadłospisie: ${days.join(', ')}. ${match[2]}` : null;
+  }).filter(Boolean);
+}
+
 function showParseWarnings(warnings) {
   const box = document.getElementById('parseWarnings');
   if (!box) return;
+  warnings = dropHolidayWarnings(warnings, menuYearFromFile);
   box.innerHTML = '';
   if (!warnings || !warnings.length) {
     box.classList.add('d-none');
     return;
   }
+  countUsage('problem_menu_ostrzezenia');
   const title = document.createElement('strong');
   title.textContent = 'Sprawdź jadłospis:';
   const list = document.createElement('ul');
@@ -1038,6 +1146,7 @@ function parseMenu(jsonTekst) {
 // rozpoznanych dań przypisanych do konkretnych dat (parsedDates).
 // -------------------------------------------------------------------
 function renderMenuCalendar(parsedDates, monthNumber, monthName, ctx) {
+  countUsage('menu_pokazane');
   const { debugEnabled, debugBox, menuTableBody } = ctx;
   let lp = 1;
 
@@ -1560,6 +1669,7 @@ function goToDeclaration() {
 }
 
 function generateDeclaration() {
+  countUsage('deklaracja_tabela');
   const rows = [...document.querySelectorAll('#menuTable tbody tr')];
   if (rows.length === 0) {
     document.getElementById('declarationTableContainer').innerHTML = '<p>Brak danych w tabeli.</p>';
@@ -2499,7 +2609,10 @@ function changeSignatureThickness(thickness) {
 // Wygląd i animacje powiadomień są w styles.css (.app-toast).
 // Kilka powiadomień naraz układa się jedno pod drugim w #toastStack.
 function showSimpleToast(message, type = 'info') {
-  if (type === 'error') ErrorReporter.report('komunikat', message);
+  if (type === 'error') {
+    ErrorReporter.report('komunikat', message);
+    countUsage('problem_komunikat');
+  }
   let stack = document.getElementById('toastStack');
   if (!stack) {
     stack = document.createElement('div');
@@ -3049,12 +3162,41 @@ function updateMobileButtonState(column) {
     return;
   }
   
+  // Losowy klucz tej jednej wizyty (nie jest zapamiętywany): późniejsze sygnały
+  // aktualizują ten sam wiersz w statystykach zamiast dopisywać nowe
+  function randomVisitKey() {
+    try {
+      const bytes = new Uint8Array(8);
+      crypto.getRandomValues(bytes);
+      return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+    } catch (e) {
+      return (Date.now().toString(16) + Math.random().toString(16).slice(2)).slice(0, 16);
+    }
+  }
+
+  // Skąd ktoś przyszedł: tylko nazwa strony (np. l.facebook.com), bez pełnego adresu
+  function detectVisitSource() {
+    try {
+      const standalone = (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches)
+        || window.navigator.standalone === true;
+      if (standalone) return 'ikona';
+      if (!document.referrer) return '';
+      const host = new URL(document.referrer).hostname.toLowerCase();
+      return host === window.location.hostname.toLowerCase() ? 'ta strona' : host;
+    } catch (e) {
+      return '';
+    }
+  }
+
   const analyticsData = {
     page: window.location.pathname,
     screen: screen.width + 'x' + screen.height,
     lang: navigator.language || navigator.userLanguage || 'unknown',
     tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'unknown',
     device: getDeviceType(),
+    visit: randomVisitKey(),
+    source: detectVisitSource(),
+    event: 'open',
     time: 0,
     scroll: 0
   };
@@ -3082,30 +3224,35 @@ function updateMobileButtonState(column) {
   
   window.addEventListener('scroll', updateScroll, { passive: true });
   
-  function sendAnalytics(includeTimeAndScroll = false) {
-    if (includeTimeAndScroll) {
-      analyticsData.time = Math.round((Date.now() - startTime) / 1000);
-      analyticsData.scroll = maxScroll;
+  function sendAnalytics(isUpdate = false) {
+    const payload = Object.assign({}, analyticsData);
+    if (isUpdate) {
+      payload.event = 'update';
+      payload.time = Math.max(1, Math.round((Date.now() - startTime) / 1000));
+      payload.scroll = maxScroll;
     }
-    
+
+    // Statystyki nie są ważne dla rodzica: błąd wysyłki pomijamy po cichu
     fetch('log_visit.php', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify(analyticsData),
+      body: JSON.stringify(payload),
       keepalive: true
-    })
-    .then(r => r.json())
-    .catch(err => console.error('Analytics error:', err));
+    }).catch(() => {});
   }
-  
+
   sendAnalytics(false);
-  
-  window.addEventListener('beforeunload', function() {
+
+  // Telefony często nie wysyłają beforeunload; schowanie karty i pagehide działają pewniej
+  document.addEventListener('visibilitychange', function() {
+    if (document.visibilityState === 'hidden') sendAnalytics(true);
+  });
+  window.addEventListener('pagehide', function() {
     sendAnalytics(true);
   });
-  
+
   setTimeout(function() {
     sendAnalytics(true);
   }, 30000);
@@ -3141,6 +3288,7 @@ document.querySelectorAll('input[name="fridgeDetail"]').forEach(input => {
 });
 
 async function downloadFridgeCalendar(format) {
+  countUsage('lodowka_' + format);
   const cal = collectFridgeCalendar();
   if (!cal) {
     alert('❌ Najpierw wczytaj jadłospis i wybierz obiady!');
@@ -3874,6 +4022,7 @@ function saveDeclarationSnapshot(send) {
 
 // Wysyłka zapamiętana razem z treścią deklaracji (jak w e-mailu)
 function recordDeclarationSend(method, to) {
+  countUsage('deklaracja_' + String(method).replace(/-/g, '_'));
   const child = getDeclarationChild();
   const firstPrice = document.getElementById('firstCoursePrice')?.value || '';
   const secondPrice = document.getElementById('secondCoursePrice')?.value || '';
@@ -4023,6 +4172,7 @@ function renderDeclarationEntry(key, entry) {
 }
 
 function setDeclarationPaid(key, paid) {
+  if (paid) countUsage('oplacone');
   const entries = loadDeclarations();
   if (!entries[key]) return;
   entries[key].paidAt = paid ? new Date().toISOString() : null;
@@ -4044,6 +4194,7 @@ function deleteArchivedDeclaration(key) {
 
 // Wczytuje zapisany jadłospis miesiąca z wyborami i cenami z deklaracji
 function openArchivedMonth(key) {
+  countUsage('moje_deklaracje');
   const entry = loadDeclarations()[key];
   if (!entry || !entry.menu) return;
   parseMenu(entry.menu);
@@ -4066,6 +4217,7 @@ function openArchivedMonth(key) {
 
 // Podgląd wysłanej deklaracji (tylko do odczytu, z możliwością skopiowania)
 function showArchivedDeclaration(key, index) {
+  countUsage('moje_deklaracje');
   const send = loadDeclarations()[key]?.sends[index];
   if (!send || !send.html) return;
   document.getElementById('archiveViewer')?.remove();
@@ -4193,6 +4345,7 @@ function updateWeekdayChips() {
 
 // Gdy w te dni coś jest zaznaczone, odznaczamy wszystko; gdy nic, zaznaczamy wszystko
 function toggleWeekday(weekday) {
+  countUsage('dni_tygodnia');
   const boxes = weekdayBoxes(weekday);
   if (!boxes.length) return;
   const select = boxes.every(box => !box.checked);
@@ -4254,6 +4407,7 @@ function closeAppDialog(id) {
 
 function openDayInfo(row) {
   if (!row || !row.classList.contains('has-info')) return;
+  countUsage('dzien_szczegoly');
   dayInfoRow = row;
   renderDayInfo();
   const dishes = [row.cells[3], row.cells[5]]
@@ -4330,6 +4484,7 @@ function isBackupKey(key) {
 }
 
 function exportLocalData() {
+  countUsage('kopia_zapis');
   const data = {};
   for (let i = 0; i < localStorage.length; i++) {
     const key = localStorage.key(i);
@@ -4373,6 +4528,7 @@ function cleanImportedDeclaration(entry) {
 }
 
 async function importLocalData(file) {
+  countUsage('kopia_wczytanie');
   let backup = null;
   try {
     backup = JSON.parse(await file.text());
@@ -4976,6 +5132,7 @@ function applyPendingFoodRules() {
 }
 
 function updateFoodPrefs(prefs, note) {
+  countUsage('nie_je_zmiana');
   saveFoodPrefs(prefs);
   const result = reconcileFoodRules(true);
   const message = [note, describeFoodChange(result)].filter(Boolean).join('. ');
@@ -5000,6 +5157,7 @@ function addFoodWords(text) {
 }
 
 function openFoodPrefsDialog(message) {
+  countUsage('nie_je_okno');
   const prefs = loadFoodPrefs();
   const chips = group => FOOD_RULES.filter(rule => rule.group === group).map(rule => {
     const on = prefs.rules.includes(rule.id);
@@ -5188,6 +5346,7 @@ function isAppleMobile() {
 }
 
 function openReminderDialog(period, total) {
+  countUsage('przypomnienie_okno');
   const plan = getReminderPlan(period, total);
   if (!plan.length) {
     showSimpleToast('Terminy tej deklaracji już minęły', 'info');
@@ -5201,7 +5360,7 @@ function openReminderDialog(period, total) {
         <small>${escapeHtml(event.when)}</small>
         <small>Przypomnienie: ${escapeHtml(formatReminderTime(event.at))}</small>
       </div>
-      <a class="btn btn-soft btn-sm" href="${escapeHtml(googleCalendarUrl(event))}" target="_blank" rel="noopener">Kalendarz Google</a>
+      <a class="btn btn-soft btn-sm" href="${escapeHtml(googleCalendarUrl(event))}" target="_blank" rel="noopener" data-usage="przypomnienie_google">Kalendarz Google</a>
     </li>`).join('');
   const html = `
     <div class="app-dialog-head">
@@ -5211,7 +5370,7 @@ function openReminderDialog(period, total) {
     <p class="reminder-intro">Terminy z deklaracji: wpłata do ${PAYMENT_DUE_DAY}. dnia miesiąca, deklaracja na kolejny miesiąc do końca miesiąca.</p>
     <ul class="reminder-list">${items}</ul>
     <div class="app-dialog-actions">
-      <a class="btn btn-primary" id="reminderIcsLink" href="${escapeHtml(reminderIcsUrl(period, total, plan))}">${apple ? 'Dodaj do Kalendarza w iPhonie' : `Dodaj ${plan.length > 1 ? 'oba' : ''} do kalendarza (plik .ics)`}</a>
+      <a class="btn btn-primary" id="reminderIcsLink" href="${escapeHtml(reminderIcsUrl(period, total, plan))}" data-usage="przypomnienie_ics">${apple ? 'Dodaj do Kalendarza w iPhonie' : `Dodaj ${plan.length > 1 ? 'oba' : ''} do kalendarza (plik .ics)`}</a>
     </div>
     <p class="reminder-note">${apple
       ? 'iPhone pokaże wydarzenia i zapyta o dodanie ich do Kalendarza.'
@@ -5249,6 +5408,7 @@ function updateInstallButtons() {
 }
 
 async function installApp() {
+  countUsage('instalacja_klik');
   if (installPromptEvent) {
     const promptEvent = installPromptEvent;
     installPromptEvent = null;
@@ -5321,6 +5481,7 @@ function initInstallApp() {
     updateInstallButtons();
   });
   window.addEventListener('appinstalled', () => {
+    countUsage('instalacja_gotowa');
     installPromptEvent = null;
     updateInstallButtons();
     showSimpleToast('Gotowe: Obiady są na ekranie telefonu', 'success');

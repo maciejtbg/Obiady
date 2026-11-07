@@ -22,7 +22,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400..800&display=swap" rel="stylesheet">
   <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
   <link rel="stylesheet" href="https://unpkg.com/tippy.js@6/dist/tippy.css">
-  <link rel="stylesheet" href="styles.css?v=2f99a22f18">
+  <link rel="stylesheet" href="styles.css?v=8348108446">
 </head>
 
 <body>
@@ -568,6 +568,12 @@ if (sessionStorage.getItem(KLUCZ_SESJI) !== 'true') {
         <input type="file" id="importDataInput" class="visually-hidden" accept=".json,application/json">
         <button type="button" class="btn btn-soft btn-sm d-none" data-install-app><svg class="icon"><use href="#i-phone"/></svg>Dodaj do ekranu telefonu</button>
       </div>
+      <details class="privacy-note">
+        <summary>Prywatność i statystyki</summary>
+        <p>Dane dziecka, zaznaczenia i „Moje deklaracje” zostają w tej przeglądarce. Na serwer trafiają tylko wczytane pliki z jadłospisem (wspólna lista „Ostatnio wczytane”). Deklarację wysyłasz sam, swoją pocztą albo jako PDF.</p>
+        <p>Do statystyk przy każdym wejściu zapisujemy: datę i godzinę, adres IP z wyzerowaną końcówką, przybliżone miasto i dostawcę internetu (ustala je usługa ip-api.com na podstawie adresu IP), system, przeglądarkę, rozdzielczość ekranu, język, stronę, z której przychodzisz, i czas wizyty. Liczymy też anonimowo, z których funkcji ktoś skorzystał (bez treści i danych dziecka), i zbieramy opisy błędów strony. Strona nie używa ciasteczek reklamowych ani śledzących.</p>
+        <p>Wpisy o wizytach usuwamy po 13 miesiącach, opisy błędów po 6 miesiącach, a liczniki funkcji (bez danych o osobach) po 25 miesiącach. Statystyki służą tylko do poprawiania strony.</p>
+      </details>
     </footer>
   </main>
 
@@ -584,7 +590,7 @@ if (sessionStorage.getItem(KLUCZ_SESJI) !== 'true') {
 
   <!-- jsPDF, html2canvas, fonts.js i Tippy ładują się dopiero wtedy,
        gdy są potrzebne (patrz loadScriptOnce w script.js) -->
-  <script src="script.js?v=cde545918e" onerror="console.error('❌ BŁĄD: script.js nie załadował się!')"></script>
+  <script src="script.js?v=a2bb153dac" onerror="console.error('❌ BŁĄD: script.js nie załadował się!')"></script>
 </body>
 
 </html>

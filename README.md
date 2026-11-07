@@ -35,7 +35,10 @@ Narzędzie webowe do wczytywania jadłospisu szkolnej stołówki (Word, PDF albo
 - Strona jak aplikacja na telefonie: `manifest.php` i ikony w `icons/`. Bez trybu offline: ochrona hostingu przed botami blokuje zapytania z service workera (`sw.js` tylko wyrejestrowuje dawną wersję)
 - Błędy strony z przeglądarek rodziców zapisują się w tabeli `js_errors` (`log_error.php`, bez danych osobowych) i są widoczne w statystykach
 - Kalendarz na lodówkę (TXT, DOCX, PDF): cały miesiąc z informacją, w które dni jest zamówiona zupa i/lub drugie danie, z nazwami dań albo bez
-- Tryb ciemny/jasny, statystyki odwiedzin
+- Tryb ciemny/jasny
+- Statystyki odwiedzin (`stats.php`, hasło i Twoje sieci w `stats_config.php`, wzór w `stats_config.example.php`): otwarcia strony przez innych osobno od Twoich wejść i stron testowych, urządzenia miesiąc po miesiącu, kiedy i skąd ludzie wchodzą, czas wizyty. Jedna wizyta to jeden wiersz w `visit_logs` (`log_visit.php` dodaje przy pierwszym zapisie kolumny `visit_key`, `source`, `is_owner`); urządzenie, na którym zalogujesz się do statystyk, jest oznaczane jako Twoje
+- Anonimowe liczniki funkcji (`log_event.php`, lista zdarzeń w `usage_events.php`, tabela `usage_counts`): dzień, nazwa zdarzenia i czy to Ty, bez IP i treści; każde zdarzenie raz na wizytę. W statystykach karta „Z czego korzystają” i „Możliwe problemy” (wizyty bez jadłospisu, nieudane pobranie listy, nieczytelne pliki, komunikaty o błędach, krótkie wizyty)
+- RODO: wpisy o wizytach są usuwane po 13 miesiącach, błędy po 6, liczniki po 25; rodzice widzą to w stopce („Prywatność i statystyki”)
 
 ## Stack
 
