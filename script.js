@@ -210,13 +210,12 @@ const STORAGE_KEYS = {
 // -------------------------------------------------------
 // Biblioteki ładowane dopiero wtedy, gdy są potrzebne
 // -------------------------------------------------------
-// jsPDF, html2canvas i czcionki (sam fonts.js waży ok. 1,7 MB) są potrzebne
+// jsPDF i czcionki (sam fonts.js waży ok. 1,7 MB) są potrzebne
 // tylko do PDF, a Tippy tylko do dymków na komputerze. Dzięki temu strona
 // na telefonie startuje dużo szybciej.
 
 const LAZY_SCRIPTS = {
   jspdf: 'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js',
-  html2canvas: 'https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js',
   fonts: 'fonts.js',
   popper: 'https://unpkg.com/@popperjs/core@2',
   tippy: 'https://unpkg.com/tippy.js@6'
@@ -2448,7 +2447,6 @@ function generateFullHTMLEmail(childName, childClass, monthYear, firstPrice, sec
 function showPDFForm() {
   // Biblioteki PDF pobieramy w tle, zanim użytkownik kliknie "Generuj"
   loadPdfLibraries().catch(() => {});
-  loadScriptOnce(LAZY_SCRIPTS.html2canvas).catch(() => {});
   syncFormData('email'); // Synchronizuj dane z EMAIL do PDF
   updatePdfMailNotes();
   document.getElementById('pdfFormSection').classList.remove('d-none');
@@ -2587,7 +2585,9 @@ function openGmailCompose(to, subject, body) {
 // Podpowiedź pod przyciskami „Wyślij PDF e-mailem”
 function updatePdfMailNotes() {
   const to = getDeclarationRecipient();
-  const text = canSharePdfFile()
+  const text = isGmailSendEnabled()
+    ? `PDF wyślesz prosto ze swojego Gmaila na adres ${to}: sprawdzisz dane w okienku i klikniesz „Wyślij z Gmaila”. Masz inną pocztę? Wybierz w okienku „Inna poczta”.`
+    : canSharePdfFile()
     ? `Otworzy się okno „Udostępnij”: wybierz Gmail. PDF będzie już w załączniku, temat i treść wpiszą się same. Adres ${to} skopiuje się do schowka: wklej go w polu „Do”.`
     : `PDF się pobierze, a Gmail otworzy się z adresem ${to}, tematem i treścią. Przeciągnij pobrany plik do wiadomości i wyślij.`;
   document.querySelectorAll('[data-pdf-mail-note]').forEach(note => { note.textContent = text; });
@@ -2595,11 +2595,16 @@ function updatePdfMailNotes() {
 
 document.getElementById('emailTo')?.addEventListener('input', updatePdfMailNotes);
 
-async function sendDeclarationPdf(withSignature) {
+async function sendDeclarationPdf(withSignature, options = {}) {
   // Wywołanie z formularza e-mail: dane dziecka trafiają też do formularza PDF
   if (!document.getElementById('emailFormSection').classList.contains('d-none')) syncFormData('email');
   const input = readDeclarationPdfInput(withSignature);
   if (!input) return;
+  // Wysyłka prosto z Gmaila (okienko z podsumowaniem); „Inna poczta” wraca tutaj
+  if (isGmailSendEnabled() && !options.skipGmail) {
+    openGmailSendDialog(withSignature, input);
+    return;
+  }
   const to = getDeclarationRecipient();
   const { subject, body } = declarationPdfMail(input);
   const method = withSignature ? 'pdf-podpis-mail' : 'pdf-mail';
@@ -2670,6 +2675,347 @@ function showPdfShareRetry(shareData, to, method) {
     }
   });
   document.body.appendChild(box);
+}
+
+// -------------------------------------------------------
+// Wysyłka deklaracji w PDF prosto z Gmaila rodzica (Gmail API)
+// -------------------------------------------------------
+// Okienko pokazuje adres, temat i załącznik. „Wyślij z Gmaila” otwiera okno Google,
+// w którym rodzic wybiera konto i zgadza się na wysyłanie e-maili w swoim imieniu
+// (zakres gmail.send: strona nie widzi poczty ani hasła). Google daje klucz ważny
+// około godziny, trzymany tylko w pamięci tej karty, więc kolejna wysyłka to jedno
+// kliknięcie. Wiadomość idzie z konta rodzica, kopia jest w jego „Wysłanych”.
+// Bez identyfikatora klienta OAuth (clientId z Google Cloud) przyciski działają
+// po staremu: „Udostępnij” na telefonie, pobranie PDF i Gmail na komputerze.
+
+const GMAIL_SEND = {
+  // Projekt Google Cloud „Obiady” (obiady-517410), klient „Obiady web”; identyfikator jest publiczny
+  clientId: '319595703734-gsb8cb34q00352icsv1j21ndpulhot5o.apps.googleusercontent.com',
+  scope: 'https://www.googleapis.com/auth/gmail.send email',
+  sendScope: 'https://www.googleapis.com/auth/gmail.send',
+  library: 'https://accounts.google.com/gsi/client',
+  api: 'https://gmail.googleapis.com/gmail/v1/users/me/messages/send',
+  userinfo: 'https://www.googleapis.com/oauth2/v3/userinfo',
+  accountKey: 'gmail_send_account'
+};
+const GMAIL_DIALOG = 'gmailSend';
+const GMAIL_ANY_ACCOUNT = 'Twoje konto Google (wybierzesz je w oknie Google)';
+let gmailTokenClient = null;
+let gmailAuth = null;        // { token, expiresAt }
+let gmailTokenWaiter = null; // obietnica czekająca na okno Google
+let gmailSendRun = 0;        // numer próby: zamknięte okienko unieważnia starą
+
+function isGmailSendEnabled() {
+  return Boolean(GMAIL_SEND.clientId);
+}
+
+function getGmailAccount() {
+  try {
+    return localStorage.getItem(GMAIL_SEND.accountKey) || '';
+  } catch (error) {
+    return '';
+  }
+}
+
+function setGmailAccount(email) {
+  try {
+    if (email) localStorage.setItem(GMAIL_SEND.accountKey, email);
+    else localStorage.removeItem(GMAIL_SEND.accountKey);
+  } catch (error) {
+    // bez zapamiętanego konta Google po prostu zapyta, z którego wysłać
+  }
+}
+
+function gmailError(code, status) {
+  const error = new Error('Gmail: ' + code + (status ? ' (' + status + ')' : ''));
+  error.code = code;
+  error.status = status || 0;
+  return error;
+}
+
+function hasGmailToken() {
+  return Boolean(gmailAuth && gmailAuth.expiresAt - 60000 > Date.now());
+}
+
+function loadGmailLibrary() {
+  return loadScriptOnce(GMAIL_SEND.library).then(() => {
+    const oauth2 = window.google && google.accounts && google.accounts.oauth2;
+    if (!oauth2) throw gmailError('library');
+    if (!gmailTokenClient) {
+      gmailTokenClient = oauth2.initTokenClient({
+        client_id: GMAIL_SEND.clientId,
+        scope: GMAIL_SEND.scope,
+        callback: response => settleGmailToken(response, null),
+        error_callback: failure => settleGmailToken(null, failure)
+      });
+    }
+    return gmailTokenClient;
+  });
+}
+
+function settleGmailToken(response, failure) {
+  const waiter = gmailTokenWaiter;
+  gmailTokenWaiter = null;
+  if (!waiter) return;
+  if (failure) {
+    waiter.reject(gmailError(failure.type || 'unknown'));
+  } else if (!response || response.error || !response.access_token) {
+    waiter.reject(gmailError((response && response.error) || 'unknown'));
+  } else if (!google.accounts.oauth2.hasGrantedAllScopes(response, GMAIL_SEND.sendScope)) {
+    waiter.reject(gmailError('no_send_scope'));
+  } else {
+    gmailAuth = { token: response.access_token, expiresAt: Date.now() + (Number(response.expires_in) || 3600) * 1000 };
+    waiter.resolve(gmailAuth.token);
+  }
+}
+
+// Wywołanie prosto z kliknięcia: później przeglądarka zablokowałaby okno Google
+function requestGmailToken(otherAccount) {
+  if (!otherAccount && hasGmailToken()) return Promise.resolve(gmailAuth.token);
+  if (gmailTokenWaiter) gmailTokenWaiter.reject(gmailError('popup_closed'));
+  const account = otherAccount ? '' : getGmailAccount();
+  const options = { prompt: account ? '' : 'select_account' };
+  if (account) options.login_hint = account;
+  return new Promise((resolve, reject) => {
+    gmailTokenWaiter = { resolve, reject };
+    gmailTokenClient.requestAccessToken(options);
+  });
+}
+
+// Adres konta, z którego poszła wiadomość: następnym razem Google nie pyta o konto
+async function fetchGmailAccount(token) {
+  try {
+    const response = await fetch(GMAIL_SEND.userinfo, { headers: { Authorization: 'Bearer ' + token } });
+    if (!response.ok) return '';
+    const data = await response.json();
+    return data && typeof data.email === 'string' && data.email_verified !== false ? data.email : '';
+  } catch (error) {
+    return '';
+  }
+}
+
+function bytesToBase64(bytes) {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(binary);
+}
+
+function utf8ToBase64(text) {
+  return bytesToBase64(new TextEncoder().encode(text));
+}
+
+// Nagłówek z polskimi znakami (RFC 2047), w kawałkach, żeby linie nie były za długie
+function encodeMailHeader(text) {
+  if (/^[\x20-\x7e]*$/.test(text)) return text;
+  const encoder = new TextEncoder();
+  const words = [];
+  let chunk = '';
+  for (const char of text) {
+    if (chunk && encoder.encode(chunk + char).length > 45) {
+      words.push(chunk);
+      chunk = '';
+    }
+    chunk += char;
+  }
+  if (chunk) words.push(chunk);
+  return words.map(word => `=?UTF-8?B?${utf8ToBase64(word)}?=`).join('\r\n ');
+}
+
+function encodeMailFileName(name) {
+  const clean = String(name).replace(/["\\\r\n]/g, '');
+  return /^[\x20-\x7e]*$/.test(clean) ? clean : `=?UTF-8?B?${utf8ToBase64(clean)}?=`;
+}
+
+function wrapBase64(base64) {
+  return (base64.match(/.{1,76}/g) || ['']).join('\r\n');
+}
+
+function isMailAddress(text) {
+  return /^[^\s@<>()",;:\\]+@[^\s@<>()",;:\\]+\.[^\s@<>()",;:\\]+$/.test(text) && /^[\x21-\x7e]+$/.test(text);
+}
+
+// Gotowa wiadomość: krótka treść i PDF w załączniku
+function buildDeclarationMime(message) {
+  const boundary = 'obiady_' + Date.now().toString(36) + Math.random().toString(36).slice(2);
+  const fileName = encodeMailFileName(message.fileName);
+  return [
+    'To: ' + message.to,
+    'Subject: ' + encodeMailHeader(message.subject),
+    'MIME-Version: 1.0',
+    `Content-Type: multipart/mixed; boundary="${boundary}"`,
+    '',
+    '--' + boundary,
+    'Content-Type: text/plain; charset="UTF-8"',
+    'Content-Transfer-Encoding: base64',
+    '',
+    wrapBase64(utf8ToBase64(message.body.replace(/\r?\n/g, '\r\n'))),
+    '--' + boundary,
+    `Content-Type: application/pdf; name="${fileName}"`,
+    `Content-Disposition: attachment; filename="${fileName}"`,
+    'Content-Transfer-Encoding: base64',
+    '',
+    wrapBase64(bytesToBase64(message.pdf)),
+    `--${boundary}--`,
+    ''
+  ].join('\r\n');
+}
+
+async function sendGmailMessage(token, mime) {
+  const raw = btoa(mime).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const response = await fetch(GMAIL_SEND.api, {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ raw })
+  });
+  if (response.ok) return response.json();
+  let reason = '';
+  try {
+    const data = await response.json();
+    const error = data && data.error;
+    reason = (error && ((error.errors && error.errors[0] && error.errors[0].reason) || error.status)) || '';
+  } catch (e) {
+    // odpowiedź bez szczegółów
+  }
+  throw gmailError(reason || 'http', response.status);
+}
+
+function describeGmailError(error) {
+  const code = error && error.code;
+  const status = (error && error.status) || 0;
+  if (code === 'popup_failed_to_open') return 'Przeglądarka zablokowała okno Google. Zezwól tej stronie na wyskakujące okna i spróbuj jeszcze raz.';
+  if (code === 'access_denied') return 'Bez zgody w oknie Google nie da się wysłać wiadomości. Możesz wybrać „Inna poczta”.';
+  if (code === 'no_send_scope') return 'W oknie Google zaznacz zgodę na wysyłanie e-maili i spróbuj jeszcze raz.';
+  if (code === 'library') return 'Nie udało się połączyć z Google. Sprawdź internet albo wybierz „Inna poczta”.';
+  if (status === 401) return 'Logowanie Google wygasło. Kliknij „Wyślij z Gmaila” jeszcze raz.';
+  if (status === 400) return 'Gmail nie przyjął wiadomości. Sprawdź adres odbiorcy.';
+  if (status === 429 || status >= 500) return 'Gmail jest chwilowo zajęty. Spróbuj za chwilę albo wybierz „Inna poczta”.';
+  if (status) return 'Google nie pozwolił wysłać wiadomości. Wybierz „Inna poczta”.';
+  return 'Nie udało się wysłać wiadomości. Sprawdź internet i spróbuj jeszcze raz albo wybierz „Inna poczta”.';
+}
+
+function setGmailDialogState(dialog, state = {}) {
+  if (!dialog.isConnected) return;
+  dialog.querySelectorAll('[data-action="send"], [data-action="switch"]').forEach(button => {
+    button.disabled = Boolean(state.busy || state.locked);
+  });
+  const status = dialog.querySelector('[data-gmail-status]');
+  status.textContent = state.message || '';
+  status.classList.toggle('is-error', Boolean(state.error));
+}
+
+function handleGmailFailure(dialog, error) {
+  const code = error && error.code;
+  // Po nieudanej zmianie konta kolejna próba idzie z zapamiętanego konta
+  const from = dialog.querySelector('[data-gmail-from]');
+  if (from) from.textContent = getGmailAccount() || GMAIL_ANY_ACCOUNT;
+  if (code === 'popup_closed') {
+    setGmailDialogState(dialog, {});
+    return;
+  }
+  if (error && error.status === 401) gmailAuth = null;
+  const expected = ['access_denied', 'no_send_scope', 'popup_failed_to_open'].includes(code) || (error && error.status === 401);
+  if (!expected) console.error('Wysyłka z Gmaila:', error);
+  setGmailDialogState(dialog, { message: describeGmailError(error), error: true });
+}
+
+function openGmailSendDialog(withSignature, input) {
+  const to = getDeclarationRecipient();
+  const { subject, body } = declarationPdfMail(input);
+  const account = getGmailAccount();
+  const html = `
+    <h3 class="app-dialog-title">Wysłać deklarację z Gmaila?</h3>
+    <dl class="gmail-send-summary">
+      <dt>Do</dt><dd>${escapeHtml(to)}</dd>
+      <dt>Temat</dt><dd>${escapeHtml(subject)}</dd>
+      <dt>Załącznik</dt><dd>${withSignature ? 'deklaracja w PDF z podpisem' : 'deklaracja w PDF'}</dd>
+      <dt>Od</dt><dd data-gmail-from>${escapeHtml(account || GMAIL_ANY_ACCOUNT)}</dd>
+    </dl>
+    <p class="gmail-send-note">${account
+      ? 'Kopię wiadomości znajdziesz w „Wysłanych” w Gmailu.'
+      : 'Za pierwszym razem Google poprosi o zgodę na wysyłanie e-maili w Twoim imieniu. Strona nie widzi Twojej poczty ani hasła. Jeśli Google ostrzeże, że aplikacja nie jest zweryfikowana, kliknij „Zaawansowane” i przejdź dalej. Kopię wiadomości znajdziesz w „Wysłanych”.'}</p>
+    <p class="gmail-send-status" data-gmail-status role="status" aria-live="polite"></p>
+    <div class="app-dialog-actions">
+      <button type="button" class="btn btn-primary" data-action="send" disabled><svg class="icon"><use href="#i-mail"/></svg>Wyślij z Gmaila</button>
+      <button type="button" class="btn btn-soft" data-action="other">Inna poczta</button>
+      <button type="button" class="btn btn-link-muted" data-action="close">Anuluj</button>
+    </div>
+    ${account ? '<button type="button" class="btn btn-link-muted gmail-send-switch" data-action="switch" disabled>Wyślij z innego konta Google</button>' : ''}`;
+  const message = { to, subject, body };
+  const dialog = openAppDialog(GMAIL_DIALOG, html, action => {
+    if (action === 'other') {
+      sendDeclarationPdf(withSignature, { skipGmail: true });
+      return false;
+    }
+    if (action === 'send' || action === 'switch') {
+      if (dialog.querySelector('[data-action="send"]').disabled) return true;
+      startGmailSend(dialog, withSignature, input, message, action === 'switch');
+      return true;
+    }
+    return false;
+  }, { sheet: true, label: 'Wysyłka deklaracji z Gmaila', onClose: () => { gmailSendRun++; } });
+
+  if (!isMailAddress(to)) {
+    setGmailDialogState(dialog, { locked: true, error: true, message: `Adres odbiorcy „${to}” wygląda na niepełny. Popraw go w polu „E-mail odbiorcy” (Wyślij e-mailem).` });
+    return;
+  }
+  setGmailDialogState(dialog, { locked: true, message: 'Łączę z Google...' });
+  loadGmailLibrary().then(
+    () => setGmailDialogState(dialog, {}),
+    error => {
+      if (error && error.code === 'library') console.error('Wysyłka z Gmaila:', error);
+      setGmailDialogState(dialog, { locked: true, error: true, message: describeGmailError(gmailError('library')) });
+    }
+  );
+}
+
+function startGmailSend(dialog, withSignature, input, message, otherAccount) {
+  const run = ++gmailSendRun;
+  if (otherAccount) {
+    // Zapamiętane konto zostaje, dopóki nowe nie wyśle wiadomości
+    gmailAuth = null;
+    dialog.querySelector('[data-gmail-from]').textContent = 'konto wybrane w oknie Google';
+  }
+  const cached = hasGmailToken();
+  let tokenPromise;
+  try {
+    tokenPromise = requestGmailToken(otherAccount);
+  } catch (error) {
+    tokenPromise = Promise.reject(error);
+  }
+  // PDF powstaje, kiedy rodzic klika w oknie Google
+  const pdfPromise = buildDeclarationPdf(input);
+  pdfPromise.catch(() => {});
+  setGmailDialogState(dialog, { busy: true, message: cached ? 'Wysyłam deklarację...' : 'Dokończ w oknie Google...' });
+
+  (async () => {
+    let token;
+    try {
+      token = await tokenPromise;
+    } catch (error) {
+      if (run === gmailSendRun) handleGmailFailure(dialog, error);
+      return;
+    }
+    if (run !== gmailSendRun || !dialog.isConnected) return; // okienko zamknięte: nic nie wysyłamy
+    setGmailDialogState(dialog, { busy: true, message: 'Wysyłam deklarację...' });
+    const known = otherAccount ? '' : getGmailAccount();
+    const accountPromise = known ? Promise.resolve(known) : fetchGmailAccount(token);
+    try {
+      const pdf = await pdfPromise;
+      if (run !== gmailSendRun || !dialog.isConnected) return;
+      const mime = buildDeclarationMime({ ...message, fileName: pdf.fileName, pdf: new Uint8Array(pdf.doc.output('arraybuffer')) });
+      await sendGmailMessage(token, mime);
+    } catch (error) {
+      handleGmailFailure(dialog, error);
+      return;
+    }
+    const account = await accountPromise;
+    if (account) setGmailAccount(account);
+    recordDeclarationSend(withSignature ? 'pdf-podpis-gmail' : 'pdf-gmail', message.to);
+    closeAppDialog(GMAIL_DIALOG);
+    showSimpleToast(`✅ Deklaracja wysłana do ${message.to}${account ? ' z konta ' + account : ''}. Kopia jest w „Wysłanych” w Gmailu.`, 'success');
+  })();
 }
 
 // ============================================
@@ -2815,8 +3161,68 @@ function showSimpleToast(message, type = 'info') {
 // CZĘŚĆ 13: FUNKCJA TWORZENIA PDF (jsPDF)
 // ============================================
 
+// Układ wzoru szkoły (WZÓR_DEKLARACJI_NA_OBIADY_2026.doc): A4, marginesy 2 cm, Times New Roman 12 pt
+// (Tinos ma te same szerokości znaków). Współrzędne w mm zmierzone w PDF-ie wzoru zapisanym
+// z Worda; y to linia bazowa tekstu liczona od góry strony.
+const DECLARATION_LAYOUT = {
+  center: 105,
+  titleCenter: 106.02,
+  left: 19.99,
+  headerY: [28.79, 33.66, 38.53],
+  requestY: 53.14,
+  labelY: 57.03,
+  nameLabelX: 82.53,
+  classLabelX: 157.6,
+  monthY: 68.67,
+  legendY: [75.66, 82.64, 89.63],
+  tableTop: 92.76,
+  // Linie siatki tabeli (środek linii 0,5 pt) i wysokości kolejnych wierszy jak we wzorze
+  columnsX: [18.075, 52.585, 87.055, 121.565, 156.075, 190.585],
+  rowHeights: [9.67, 7.32, 7.71, 7.28, 7.66],
+  rowHeight: 7.32,
+  lineWidth: 0.176,
+  cellPadX: 1.91,
+  cellBaseline: 4.03,
+  // Od dolnej krawędzi tabeli do „Zobowiązuję się do:”, dalej wszystko względem tego wiersza
+  afterTable: 4.02,
+  numberX: 24.99,
+  textX: 31.34,
+  indentX: 32.69,
+  list: {
+    p1: 13.97, p2: 20.95, p2b: 25.83, p3: 32.81, p3b: 37.68, p4: 44.66, p5: 51.65,
+    p6: 58.63, p6b: 63.5, p7: 70.49, p7b: 75.36, menuNote: 82.3, p8: 89.29, p8b: 96.28,
+    place: 122.74, signLabel: 126.63
+  },
+  signLabelX: 89.85,
+  // Wpisane dane stoją 1,5 mm nad kropkami, jak pismo nad linią
+  fillRaise: 1.5
+};
+const DECLARATION_DOTS = {
+  name: '.'.repeat(79),
+  className: '…'.repeat(7),
+  health: '…'.repeat(11) + '.'.repeat(38),
+  healthMore: '…'.repeat(37),
+  date: '…'.repeat(8),
+  signature: '…'.repeat(20)
+};
+
+// Odczyt tabeli deklaracji ze strony: wiersze po 5 dni (pon.-pt.); null = dzień spoza miesiąca
+function readDeclarationGrid(table) {
+  return [...table.querySelectorAll('tr')].map(tr => [...tr.querySelectorAll('td')].slice(0, 5).map(td => {
+    const parts = td.querySelectorAll('div');
+    if (parts.length < 2) return null;
+    return { date: parts[0].textContent.trim(), value: parts[1].textContent.trim() };
+  })).filter(row => row.length);
+}
+
+// Cena jak we wzorze: 8,50
+function formatDeclarationPrice(value, fallback) {
+  const number = parseFloat(String(value ?? '').replace(',', '.'));
+  return (Number.isFinite(number) ? number : fallback).toFixed(2).replace('.', ',');
+}
+
 async function createPDFDocument(childName, childClass, monthYear, firstPrice, secondPrice, totalPrice, healthNotes, table, signatureImage) {
-  await Promise.all([loadPdfLibraries(), loadScriptOnce(LAZY_SCRIPTS.html2canvas)]);
+  await loadPdfLibraries();
   const { jsPDF } = window.jspdf;
   const doc = new jsPDF({
     orientation: 'p',
@@ -2826,13 +3232,9 @@ async function createPDFDocument(childName, childClass, monthYear, firstPrice, s
     compress: true,
   });
 
-  console.log('🔍 Sprawdzanie czcionek...');
-  
   if (typeof registerTinosFonts === 'function') {
-    console.log('📝 Rejestracja czcionek Tinos...');
     try {
       await registerTinosFonts(doc);
-      console.log('✅ Czcionki zarejestrowane!');
     } catch (error) {
       console.error('❌ Błąd rejestracji czcionek:', error);
     }
@@ -2840,317 +3242,188 @@ async function createPDFDocument(childName, childClass, monthYear, firstPrice, s
     console.error('❌ Funkcja registerTinosFonts NIE ISTNIEJE!');
   }
 
-  const M_LEFT = 20;
-  const M_RIGHT = 190;
-  const PAGE_BOTTOM = 277;
-  let yPos = 20;
+  const L = DECLARATION_LAYOUT;
+  const RED = [255, 0, 0];
+  const BLACK = [0, 0, 0];
 
-  function drawDottedLine(x, y, width) {
-    const dot = '.';
-    doc.setFont('Tinos', 'normal');
-    doc.setFontSize(11);
-    const dotW = doc.getTextWidth(dot);
-    if (dotW <= 0) return;
-    const count = Math.floor(width / dotW);
-    const dots = dot.repeat(count);
-    doc.text(dots, x, y);
+  function font(style, size = 12) {
+    doc.setFont('Tinos', style);
+    doc.setFontSize(size);
+  }
+  function width(text, style, size = 12) {
+    font(style, size);
+    return doc.getTextWidth(text);
+  }
+  // Wiersz z kawałków o różnym kroju i kolorze: [tekst, 'normal'|'bold'|'italic', kolor]
+  function runs(x, y, parts, size = 12) {
+    parts.forEach(([text, style = 'normal', color = BLACK]) => {
+      font(style, size);
+      doc.setTextColor(...color);
+      doc.text(text, x, y);
+      x += doc.getTextWidth(text);
+    });
+    doc.setTextColor(...BLACK);
+    return x;
+  }
+  // Wpisana wartość nad kropkami: wyśrodkowana na `center`, ale w granicach [from, to];
+  // za długa dostaje mniejszą czcionkę
+  function fill(text, y, from, to, center) {
+    if (!text) return;
+    let size = 12;
+    while (size > 7 && width(text, 'bold', size) > to - from) size -= 0.5;
+    const w = width(text, 'bold', size);
+    const x = Math.min(Math.max(center - w / 2, from), to - w);
+    font('bold', size);
+    doc.text(text, x, y - L.fillRaise);
   }
 
-  // Nagłówek
-  doc.setFontSize(11);
-  doc.setFont('Tinos', 'bold');
-  doc.text('KARTA ZGŁOSZENIA DZIECKA NA OBIADY', 105, yPos, { align: 'center' });
-  yPos += 5;
+  // Nagłówek wyśrodkowany; pierwszy wiersz wzoru zaczyna się dwiema spacjami, więc jego środek
+  // jest 1 mm na prawo od środka strony
+  font('bold');
+  doc.text('KARTA ZGŁOSZENIA DZIECKA NA OBIADY', L.titleCenter, L.headerY[0], { align: 'center' });
+  doc.text('w Katolickiej Szkole Podstawowej im. św. Jana Pawła II w Gdyni', L.center, L.headerY[1], { align: 'center' });
+  doc.text(`rok szkolny ${getSchoolYear()}`, L.center, L.headerY[2], { align: 'center' });
 
-  doc.setFontSize(11);
-  doc.text('w Katolickiej Szkole Podstawowej im. św. Jana Pawła II w Gdyni', 105, yPos, { align: 'center' });
-  yPos += 5;
+  // Proszę o przyjęcie dziecka ...... imię i nazwisko ...... klasa
+  const request = 'Proszę o przyjęcie dziecka';
+  const nameFrom = L.left + width(request, 'normal');
+  const nameTo = nameFrom + width(DECLARATION_DOTS.name, 'normal');
+  const classFrom = runs(L.left, L.requestY, [[request + DECLARATION_DOTS.name + ' ']]);
+  const classTo = runs(classFrom, L.requestY, [[DECLARATION_DOTS.className]]);
+  font('italic', 9);
+  doc.text('imię i nazwisko', L.nameLabelX, L.labelY);
+  doc.text('klasa', L.classLabelX, L.labelY);
+  const name = (childName || '').trim();
+  fill(name, L.requestY, nameFrom + 1, nameTo, L.nameLabelX + width('imię i nazwisko', 'italic', 9) / 2);
+  fill((childClass || '').trim(), L.requestY, classFrom + 1, classTo, L.classLabelX + width('klasa', 'italic', 9) / 2);
 
-  doc.setFontSize(11);
-  doc.text(`rok szkolny ${getSchoolYear()}`, 105, yPos, { align: 'center' });
-  yPos += 12;
+  // na obiady –MIESIĄC rok roku
+  const period = (monthYear || '').trim();
+  const split = period.lastIndexOf(' ');
+  const monthName = (split > 0 ? period.slice(0, split) : period || 'PAŹDZIERNIK').toUpperCase();
+  const monthYearNumber = split > 0 ? period.slice(split + 1) : String(new Date().getFullYear());
+  runs(L.left, L.monthY, [['na obiady –'], [monthName + ' ', 'bold'], [monthYearNumber + ' roku ']]);
 
-  // Proszę o przyjęcie dziecka
-  doc.setFontSize(11);
-  doc.setFont('Tinos', 'normal');
-  
-  const line1 = 'Proszę o przyjęcie dziecka';
-  const line1Width = doc.getTextWidth(line1);
+  // Ceny (pisownia jak we wzorze, razem z jego myślnikami i spacjami)
+  const soup = formatDeclarationPrice(firstPrice, 8.5);
+  const main = formatDeclarationPrice(secondPrice, 18);
+  const both = formatDeclarationPrice(totalPrice, 23.5);
+  runs(L.left, L.legendY[0], [['wpisz '], ['1', 'bold'], [' – jeśli decydujesz się '], [`tylko na zupę cena – ${soup} zł `, 'bold']]);
+  runs(L.left, L.legendY[1], [['wpisz '], ['2', 'bold'], [' – jeśli decydujesz się na '], [`drugie danie - ${main} zł `, 'bold']]);
+  runs(L.left, L.legendY[2], [['wpisz '], ['3 ', 'bold'], ['– jeśli decydujesz się na '], [`zupę i drugie danie –${both}zł`, 'bold']]);
 
-  if (childName && childName.trim()) {
-    doc.setFont('Tinos', 'bold');
-    doc.setFontSize(11);
-    const nameX = M_LEFT + line1Width + 5;
-    doc.text(childName.trim(), nameX, yPos);
-  }
-  
-  if (childClass && childClass.trim()) {
-    doc.setFont('Tinos', 'bold');
-    doc.setFontSize(11);
-    doc.text(childClass.trim(), M_RIGHT - 25, yPos);
-  }
-  yPos += 0.5;
-
-  doc.text(line1, M_LEFT, yPos);
-  drawDottedLine(M_LEFT + line1Width + 1, yPos, M_RIGHT - M_LEFT - line1Width - 1);
-  yPos += 2.5;
-  
-  const labelY = yPos + 0.5;
-  doc.setFont('Tinos', 'italic');
-  doc.setFontSize(7);
-  const nameLabel = 'i m i ę  i  n a z w i s k o';
-  doc.text(nameLabel, M_LEFT + 45, labelY);
-  doc.text('k l a s a', M_RIGHT - 25, labelY);
-  
-  yPos += 8;
-
-  // Na obiady - MIESIĄC
-  doc.setFontSize(11);
-  doc.setFont('Tinos', 'normal');
-  const pre = 'na obiady –';
-  doc.text(pre, M_LEFT, yPos);
-  let xPos = M_LEFT + doc.getTextWidth(pre) + 1;
-
-  doc.setFont('Tinos', 'bold');
-  const monthText = monthYear ? monthYear.toUpperCase() : 'PAŹDZIERNIK';
-  doc.text(monthText, xPos, yPos);
-  xPos += doc.getTextWidth(monthText) + 1;
-  
-  doc.setFont('Tinos', 'normal');
-  doc.text(' roku', xPos, yPos);
-  yPos += 8;
-
-  // Legenda z cenami
-  doc.setFontSize(12);
-  doc.setFont('Tinos', 'normal');
-
-  function drawLegendLine(num, desc, price) {
-    let x = M_LEFT;
-    doc.text('wpisz ', x, yPos);
-    x += doc.getTextWidth('wpisz ');
-    
-    doc.setFont('Tinos', 'bold');
-    doc.text(num, x, yPos);
-    x += doc.getTextWidth(num);
-    
-    doc.setFont('Tinos', 'normal');
-    doc.text(' – jeśli decydujesz się ', x, yPos);
-    x += doc.getTextWidth(' – jeśli decydujesz się ');
-    
-    doc.setFont('Tinos', 'bold');
-    doc.text(desc, x, yPos);
-    x += doc.getTextWidth(desc);
-    
-    doc.setFont('Tinos', 'normal');
-    doc.text(` – ${price} zł`, x, yPos);
-    yPos += 6;
-  }
-
-  drawLegendLine('1', 'tylko na zupę cena', firstPrice || '8.50');
-  drawLegendLine('2', 'na drugie danie', secondPrice || '18.00');
-  drawLegendLine('3', 'na zupę i drugie danie', totalPrice || '23.50');
-  yPos += 3;
-
-  // Tabela
-  if (table) {
-    const canvas = await html2canvas(table, { scale: 2, backgroundColor: '#ffffff' });
-    const imgData = canvas.toDataURL('image/png');
-    const imgWidth = 170;
-    const imgHeight = (canvas.height * imgWidth) / canvas.width;
-
-    if (yPos + imgHeight > PAGE_BOTTOM - 20) {
-      doc.addPage();
-      yPos = 20;
+  // Tabela: data w lewym górnym rogu komórki, wybór (1, 2, 3) pogrubiony na środku;
+  // dzień bez obiadów i dzień spoza miesiąca to samo „X”, jak we wzorze
+  const grid = table ? readDeclarationGrid(table) : [];
+  const rowsY = [L.tableTop];
+  grid.forEach((row, i) => rowsY.push(rowsY[i] + (L.rowHeights[i] || L.rowHeight)));
+  const tableBottom = rowsY[rowsY.length - 1];
+  grid.forEach((row, r) => {
+    const baseline = rowsY[r] + L.cellBaseline;
+    for (let c = 0; c < 5; c++) {
+      const cell = row[c] || null;
+      const cellLeft = L.columnsX[c];
+      const cellCenter = (L.columnsX[c] + L.columnsX[c + 1]) / 2;
+      font('normal');
+      if (!cell || cell.value === 'X') {
+        doc.text('X', cellCenter, baseline, { align: 'center' });
+        continue;
+      }
+      doc.text(cell.date, cellLeft + L.cellPadX, baseline);
+      font('bold');
+      doc.text(cell.value, cellCenter, baseline, { align: 'center' });
     }
-
-    doc.addImage(imgData, 'PNG', M_LEFT, yPos, imgWidth, imgHeight);
-    yPos += imgHeight + 6;
+  });
+  if (grid.length) {
+    doc.setDrawColor(0, 0, 0);
+    doc.setLineWidth(L.lineWidth);
+    rowsY.forEach(y => doc.line(L.columnsX[0], y, L.columnsX[5], y));
+    L.columnsX.forEach(x => doc.line(x, L.tableTop, x, tableBottom));
   }
 
   // Zobowiązuję się do:
-  if (yPos + 80 > PAGE_BOTTOM) {
-    doc.addPage();
-    yPos = 20;
-  }
-  
-  doc.setFontSize(11);
-  doc.setFont('Tinos', 'normal');
-  doc.text('Zobowiązuję się do:', M_LEFT, yPos);
-  yPos += 7;
+  const base = (grid.length ? tableBottom : L.tableTop) + L.afterTable;
+  const at = key => base + L.list[key];
+  runs(L.left, base, [['Zobowiązuję się do:']]);
 
-  const indent = M_LEFT + 6;
-  const textWidth = M_RIGHT - indent;
+  const number = (n, y, style = 'bold', color = BLACK) => runs(L.numberX, y, [[`${n}.`, style, color]]);
 
-  // Punkt 1
-  doc.setFontSize(11);
-  doc.setFont('Tinos', 'bold');
-  doc.text('1.', M_LEFT, yPos);
-  doc.setFont('Tinos', 'normal');
-  
-  let x = indent;
-  doc.text('Regularnego wpłacania należności za obiady z góry ', x, yPos);
-  x += doc.getTextWidth('Regularnego wpłacania należności za obiady z góry ');
-  
-  const highlight = 'gotówką';
-  doc.setFont('Tinos', 'bold');
-  const hlW = doc.getTextWidth(highlight);
+  number(1, at('p1'));
+  const cashX = runs(L.textX, at('p1'), [['Regularnego wpłacania należności za obiady z góry ']]);
+  const cash = 'gotówką';
+  const cashW = width(cash, 'bold');
   doc.setFillColor(255, 255, 0);
-  doc.rect(x - 0.5, yPos - 3.5, hlW + 1, 4.5, 'F');
-  doc.text(highlight, x, yPos);
-  doc.setLineWidth(0.4);
-  doc.line(x, yPos + 0.5, x + hlW, yPos + 0.5);
-  x += hlW;
-  
-  doc.setFont('Tinos', 'normal');
-  doc.text(' – za zamówiony okres.', x, yPos);
-  yPos += 5.5;
+  doc.rect(cashX, at('p1') - 3.94, cashW, 4.87, 'F');
+  doc.setFillColor(0, 0, 0);
+  doc.rect(cashX, at('p1') + 0.46, cashW, 0.42, 'F');
+  runs(cashX, at('p1'), [[cash, 'bold'], [' -  za zamówiony okres.']]);
 
-  // Punkt 2
-  doc.setFont('Tinos', 'bold');
-  doc.text('2.', M_LEFT, yPos);
-  doc.setFont('Tinos', 'normal');
-  x = indent;
-  
-  doc.text('Wpłaty przyjmowane będą ', x, yPos);
-  x += doc.getTextWidth('Wpłaty przyjmowane będą ');
-  
-  doc.setTextColor(255, 0, 0);
-  doc.setFont('Tinos', 'bold');
-  doc.text('tylko do 10 dnia', x, yPos);
-  x += doc.getTextWidth('tylko do 10 dnia');
-  
-  doc.setTextColor(0, 0, 0);
-  doc.setFont('Tinos', 'normal');
-  doc.text(' miesiąca za miesiąc bieżący w sekretariacie', x, yPos);
-  yPos += 5.5;
-  doc.text('szkoły.', indent, yPos);
-  yPos += 5.5;
+  number(2, at('p2'));
+  runs(L.textX, at('p2'), [['Wpłaty przyjmowane będą '], ['tylko do 10 dnia', 'bold', RED], [' miesiąca za miesiąc bieżący w sekretariacie']]);
+  runs(L.textX, at('p2b'), [['szkoły.']]);
 
-  // Punkt 3
-  doc.setFont('Tinos', 'bold');
-  doc.text('3.', M_LEFT, yPos);
-  doc.setFont('Tinos', 'normal');
-  x = indent;
-  
-  doc.text('Zgłaszania nieobecności dziecka na obiadach najpóźniej ', x, yPos);
-  x += doc.getTextWidth('Zgłaszania nieobecności dziecka na obiadach najpóźniej ');
-  
-  doc.setFont('Tinos', 'bold');
-  doc.text('do dnia następnego do godz. 8.00', x, yPos);
-  yPos += 5.5;
-  
-  x = indent;
-  doc.text('mailem na adres: ', x, yPos);
-  x += doc.getTextWidth('mailem na adres: ');
-  
-  doc.setTextColor(255, 0, 0);
-  doc.text('agnieszkakupczyk@katolik.info.pl', x, yPos);
-  doc.setTextColor(0, 0, 0);
-  yPos += 5.5;
+  number(3, at('p3'));
+  runs(L.textX, at('p3'), [['Zgłaszania nieobecności dziecka na obiadach najpóźniej '], ['do dnia następnego do godz. 8.00', 'bold']]);
+  runs(L.textX, at('p3b'), [['mailem na adres: ', 'bold'], ['agnieszkakupczyk@katolik.info.pl', 'bold', RED]]);
 
-  // Punkt 4
-  doc.setFont('Tinos', 'bold');
-  doc.text('4.', M_LEFT, yPos);
-  doc.text('Po godz. 8.00 zgłoszenia nieobecności nie będą uwzględniane.', indent, yPos);
-  yPos += 5.5;
+  number(4, at('p4'));
+  runs(L.textX, at('p4'), [['Po godz. 8.00 zgłoszenia nieobecności nie będą uwzględniane.', 'bold']]);
 
-  // Punkt 5
-  doc.text('5.', M_LEFT, yPos);
-  const p5 = 'Tylko zgłoszone nieobecności będą odliczone przy płatności w następnym miesiącu.';
-  const p5Lines = doc.splitTextToSize(p5, textWidth);
-  doc.text(p5Lines, indent, yPos);
-  yPos += p5Lines.length * 5.5;
+  number(5, at('p5'));
+  runs(L.textX, at('p5'), [['Tylko zgłoszone nieobecności będą odliczone przy płatności w następnym miesiącu.', 'bold']]);
 
-  // Punkt 6
-  doc.setTextColor(255, 0, 0);
-  doc.text('6.', M_LEFT, yPos);
-  doc.setFont('Tinos', 'normal');
-  x = indent;
-  
-  doc.text('Deklaracje należy ', x, yPos);
-  x += doc.getTextWidth('Deklaracje należy ');
-  
-  doc.setFont('Tinos', 'bold');
-  doc.text('składać tylko elektronicznie na adres', x, yPos);
-  yPos += 5.5;
-  
-  x = indent;
-  doc.text('agnieszkakupczyk@katolik.info.pl', x, yPos);
-  doc.setTextColor(0, 0, 0);
-  yPos += 5.5;
+  number(6, at('p6'), 'bold', RED);
+  runs(L.textX, at('p6'), [['Deklaracje należy składać  tylko  elektronicznie na adres', 'normal', RED]]);
+  runs(L.textX, at('p6b'), [['agnieszkakupczyk@katolik.info.pl', 'bold', RED]]);
 
-  // Punkt 7
-  doc.setFont('Tinos', 'bold');
-  doc.text('7.', M_LEFT, yPos);
-  const p7 = 'Deklaracje na obiady należy składać do ostatniego dnia każdego miesiąca na kolejny miesiąc.';
-  const p7Lines = doc.splitTextToSize(p7, textWidth);
-  doc.text(p7Lines, indent, yPos);
-  yPos += p7Lines.length * 5.5 + 1;
+  number(7, at('p7'));
+  runs(L.textX, at('p7'), [['Deklaracje na obiady należy składać  do ostatniego dnia każdego miesiąca na kolejny', 'bold']]);
+  runs(L.textX, at('p7b'), [['miesiąc.', 'bold']]);
 
-  // Tekst wcięty
-  doc.setFont('Tinos', 'normal');
-  const indent2 = indent + 3;
-  const indented = 'Bieżący jadłospis jest wywieszany na tablicy ogłoszeń w skrzydle edukacji wczesnoszkolnej';
-  const indentedLines = doc.splitTextToSize(indented, M_RIGHT - indent2);
-  doc.text(indentedLines, indent2, yPos);
-  yPos += indentedLines.length * 5.5 + 3;
+  runs(L.indentX, at('menuNote'), [['Bieżący jadłospis jest wywieszany na tablicy ogłoszeń w skrzydle edukacji wczesnoszkolnej ']]);
 
-  // Punkt 8 - Zalecenia zdrowotne
-  doc.setFont('Tinos', 'bold');
-  doc.text('8.', M_LEFT, yPos);
-  doc.setFont('Tinos', 'normal');
-  x = indent;
-  
+  // 8. Zalecenia zdrowotne: wpis nad kropkami, a gdy się nie mieści, ciąg dalszy w drugim wierszu
+  number(8, at('p8'), 'normal');
   const healthLabel = 'Ewentualne zalecenia zdrowotne dziecka';
-  const healthLabelW = doc.getTextWidth(healthLabel);
-  
-  if (healthNotes && healthNotes.trim()) {
-    doc.setFontSize(12);
-    doc.setFont('Tinos', 'normal');
-    const noteX = x + healthLabelW + 10;
-    doc.text(healthNotes.trim(), noteX, yPos);
+  const healthFrom = runs(L.textX, at('p8'), [[healthLabel]]);
+  const healthTo = runs(healthFrom, at('p8'), [[DECLARATION_DOTS.health]]);
+  const moreTo = runs(L.indentX, at('p8b'), [[DECLARATION_DOTS.healthMore]]);
+  const notes = (healthNotes || '').trim();
+  if (notes) {
+    let size = 12;
+    let lines;
+    const firstWidth = healthTo - healthFrom - 2;
+    const moreWidth = moreTo - L.indentX - 2;
+    for (;;) {
+      font('bold', size);
+      const first = doc.splitTextToSize(notes, firstWidth);
+      const rest = first.length > 1 ? doc.splitTextToSize(first.slice(1).join(' '), moreWidth) : [];
+      lines = [first[0], ...rest];
+      if (lines.length <= 2 || size <= 7) break;
+      size -= 0.5;
+    }
+    font('bold', size);
+    doc.text(lines[0], healthFrom + 2, at('p8') - L.fillRaise);
+    if (lines[1]) doc.text(lines.slice(1).join(' '), L.indentX + 2, at('p8b') - L.fillRaise);
   }
-  yPos += 0.5;
 
-  doc.text(healthLabel, x, yPos);
-  drawDottedLine(x + healthLabelW + 1, yPos, M_RIGHT - x - healthLabelW - 1);
-  yPos += 5.5;
-  
-  drawDottedLine(M_LEFT, yPos, M_RIGHT - M_LEFT);
-  yPos += 8;
-
-  // Data i podpis
-  if (yPos + 30 > PAGE_BOTTOM) {
-    doc.addPage();
-    yPos = 20;
-  }
-  yPos += 3;
-
-  doc.setFontSize(11);
-  doc.setFont('Tinos', 'normal');
-
-  const fullDateText = `Gdynia, dnia ${getCurrentDate()} r.`;
-  doc.text(fullDateText, M_LEFT, yPos);
-
-  const sigStartX = 130;
-  yPos += 10;
+  // Gdynia, ……dd.mm.……rok r.  .. ……podpis……
+  const now = new Date();
+  const dayMonth = `${String(now.getDate()).padStart(2, '0')}.${String(now.getMonth() + 1).padStart(2, '0')}.`;
+  const dateFrom = runs(L.left, at('place'), [['Gdynia, ']]);
+  const dateTo = runs(dateFrom, at('place'), [[DECLARATION_DOTS.date]]);
+  const signFrom = runs(dateTo, at('place'), [[`${now.getFullYear()} r.  .. `]]);
+  const signTo = runs(signFrom, at('place'), [[DECLARATION_DOTS.signature + '. ']]);
+  fill(dayMonth, at('place'), dateFrom, dateTo, (dateFrom + dateTo) / 2);
+  runs(L.signLabelX, at('signLabel'), [['podpisy rodziców /prawnych opiekunów', 'italic']], 9);
 
   if (signatureImage) {
     const signatureWidth = 50;
     const signatureHeight = 20;
-    doc.addImage(signatureImage, 'PNG', sigStartX + 5, yPos - 18, signatureWidth, signatureHeight);
+    doc.addImage(signatureImage, 'PNG', (signFrom + signTo) / 2 - signatureWidth / 2, at('place') - 18, signatureWidth, signatureHeight);
   }
-  
-  drawDottedLine(sigStartX, yPos, M_RIGHT - sigStartX);
 
-  doc.setFontSize(9);
-  doc.setFont('Tinos', 'italic');
-  const sigLabel = 'podpisy rodziców /prawnych opiekunów';
-  const sigLabelW = doc.getTextWidth(sigLabel);
-  doc.text(sigLabel, (sigStartX + M_RIGHT) / 2 - sigLabelW / 2, yPos+5);
-
-  // Zapisz PDF
-// Zapisz PDF z poprawnym formatem nazwy
+  // Nazwa pliku
   let firstName = '';
   let lastName = '';
   
@@ -4474,6 +4747,8 @@ const DECLARATION_SEND_LABELS = {
   'pdf-podpis': 'PDF z podpisem',
   'pdf-mail': 'PDF e-mailem',
   'pdf-podpis-mail': 'PDF z podpisem e-mailem',
+  'pdf-gmail': 'PDF wysłany z Gmaila',
+  'pdf-podpis-gmail': 'PDF z podpisem wysłany z Gmaila',
   kopia: 'skopiowana tabela',
   telefon: 'e-mail z telefonu'
 };
@@ -6263,6 +6538,20 @@ function initExtraFeatures() {
   initReminders();
   initInstallApp();
   initCheatSheet();
+  initPrivacyLink();
+}
+
+// Link …/katolik/#prywatnosc (polityka prywatności na ekranie zgody Google) otwiera sekcję „Prywatność”
+function initPrivacyLink() {
+  const open = () => {
+    if (location.hash !== '#prywatnosc') return;
+    const note = document.getElementById('prywatnosc');
+    if (!note) return;
+    note.open = true;
+    note.scrollIntoView({ block: 'start' });
+  };
+  open();
+  window.addEventListener('hashchange', open);
 }
 
 // ============================================

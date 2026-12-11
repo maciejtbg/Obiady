@@ -32,6 +32,8 @@ return [
     'deklaracja_telefon'       => ['Deklaracja: gotowa wiadomość z telefonu', 'deklaracja'],
     'deklaracja_pdf_mail'      => ['Deklaracja: PDF w załączniku e-maila', 'deklaracja'],
     'deklaracja_pdf_podpis_mail' => ['Deklaracja: PDF z podpisem w załączniku e-maila', 'deklaracja'],
+    'deklaracja_pdf_gmail'     => ['Deklaracja: PDF wysłany z Gmaila (automatycznie)', 'deklaracja'],
+    'deklaracja_pdf_podpis_gmail' => ['Deklaracja: PDF z podpisem wysłany z Gmaila (automatycznie)', 'deklaracja'],
     'moje_deklaracje'          => ['Moje deklaracje: podgląd lub ponowne otwarcie', 'deklaracja'],
     'oplacone'                 => ['Moje deklaracje: oznaczenie wpłaty', 'deklaracja'],
 

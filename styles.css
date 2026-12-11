@@ -2505,6 +2505,59 @@ body.dark-theme .app-toast {
   text-align: center;
 }
 
+/* Wysyłka PDF prosto z Gmaila: podsumowanie w okienku */
+.gmail-send-summary {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 6px 14px;
+  margin: 0 0 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  font-size: 0.92rem;
+}
+
+.gmail-send-summary dt {
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.gmail-send-summary dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.gmail-send-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.85rem;
+  line-height: 1.45;
+}
+
+.gmail-send-status {
+  margin: 10px 0 0;
+  font-weight: 650;
+}
+
+.gmail-send-status:empty {
+  display: none;
+}
+
+.gmail-send-status.is-error {
+  color: #d1343a;
+}
+
+body.dark-theme .gmail-send-status.is-error {
+  color: #ff7a7f;
+}
+
+.gmail-send-switch {
+  margin-top: 8px;
+  padding-left: 0;
+  font-size: 0.85rem;
+}
+
 /* Ściągawka na ten tydzień (CZĘŚĆ 21) */
 .cheat {
   display: grid;
