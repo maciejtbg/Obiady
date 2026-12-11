@@ -3,6 +3,7 @@
 
 require_once __DIR__ . '/db_config.php';
 require_once __DIR__ . '/stats_lib.php';
+require_once __DIR__ . '/visitor_lib.php';
 $usageEvents = require __DIR__ . '/usage_events.php';
 
 // Hasło i Twoje sieci są w stats_config.php, którego nie ma w repozytorium (wzór:
@@ -46,16 +47,7 @@ if ($stats_password === '' || !hash_equals((string)$stats_password, $entered)) {
 
 // Urządzenie, na którym zalogowano się do statystyk, jest oznaczane jako urządzenie
 // właściciela: log_visit.php zapisuje jego wejścia jako „Ty” (is_owner).
-$cookiePath = rtrim(str_replace('\\', '/', dirname($_SERVER['SCRIPT_NAME'] ?? '/')), '/') . '/';
-$https = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
-    || (($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https');
-setcookie('obiady_wlasciciel', '1', [
-    'expires' => time() + 400 * 86400,
-    'path' => $cookiePath,
-    'secure' => $https,
-    'httponly' => true,
-    'samesite' => 'Lax',
-]);
+visitor_set_owner_cookie();
 
 if (!$conn) {
     echo '<p style="color: red;">Błąd połączenia z bazą danych</p>';
@@ -119,12 +111,32 @@ if (count($parts) === 4) {
 }
 $ownNetworks = array_values(array_filter(array_map('strval', (array)$stats_own_networks)));
 
+// Wgrane jadłospisy (wspólna lista) i dziennik prób wgrania (convert.php).
+// UNIX_TIMESTAMP zamienia czas bazy (strefa USA) na uniwersalny.
+$history = [];
+$res = $conn->query("SELECT id, filename, UNIX_TIMESTAMP(upload_date) AS upload_ts, converted_text FROM menu_history ORDER BY id DESC LIMIT 200");
+if ($res) {
+    while ($row = $res->fetch_assoc()) $history[] = $row;
+}
+$uploadRows = [];
+$uploadTable = $conn->query("SHOW TABLES LIKE 'upload_logs'");
+if ($uploadTable && $uploadTable->num_rows > 0) {
+    $uploadSince = gmdate('Y-m-d H:i:s', strtotime('-400 days'));
+    $res = $conn->query("SELECT * FROM upload_logs WHERE uploaded_utc >= '" . $conn->real_escape_string($uploadSince) . "' ORDER BY id");
+    if ($res) {
+        while ($row = $res->fetch_assoc()) $uploadRows[] = $row;
+    }
+}
+
+$report = stats_build($rows, [
+    'ownNetworks' => $ownNetworks,
+    'storedTz' => $storedTz,
+    'now' => $now,
+]);
+
 echo stats_render([
-    'report' => stats_build($rows, [
-        'ownNetworks' => $ownNetworks,
-        'storedTz' => $storedTz,
-        'now' => $now,
-    ]),
+    'report' => $report,
+    'uploads' => stats_uploads_build($history, $uploadRows, $report, $now),
     'errors' => $errors,
     'usage' => stats_usage_build($usageRows, $usageEvents, $now),
     'usageEvents' => $usageEvents,

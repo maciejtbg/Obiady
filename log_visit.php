@@ -15,7 +15,6 @@ ini_set('display_errors', 0);
 
 header('Content-Type: application/json; charset=utf-8');
 
-const OWNER_COOKIE = 'obiady_wlasciciel';
 const VISITS_KEEP_MONTHS = 13;
 
 if (!file_exists('db_config.php')) {
@@ -24,6 +23,7 @@ if (!file_exists('db_config.php')) {
 }
 
 require_once 'db_config.php';
+require_once __DIR__ . '/visitor_lib.php';
 
 if (!isset($conn) || !$conn) {
     echo json_encode(['success' => false, 'error' => 'Brak połączenia z bazą']);
@@ -36,19 +36,11 @@ if (!is_array($data)) {
     $data = $_GET;
 }
 
-// Urządzenie właściciela (oznaczone przy logowaniu do stats.php). Odświeżamy
-// ciasteczko, bo przeglądarki trzymają je najwyżej około 400 dni.
-$isOwner = !empty($_COOKIE[OWNER_COOKIE]) ? 1 : 0;
+// Urządzenie właściciela (oznaczone przy logowaniu do stats.php); sieć właściciela
+// stats.php rozpoznaje sam przy wyświetlaniu
+$isOwner = visitor_has_owner_cookie() ? 1 : 0;
 if ($isOwner) {
-    $https = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
-        || (($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https');
-    setcookie(OWNER_COOKIE, '1', [
-        'expires' => time() + 400 * 86400,
-        'path' => rtrim(str_replace('\\', '/', dirname($_SERVER['SCRIPT_NAME'] ?? '/')), '/') . '/',
-        'secure' => $https,
-        'httponly' => true,
-        'samesite' => 'Lax',
-    ]);
+    visitor_set_owner_cookie();
 }
 
 $visitKey = (string)($data['visit'] ?? '');
@@ -110,8 +102,8 @@ try {
         $ip = implode('.', $ipParts);
     }
 
-    $browser = detectBrowser($userAgent);
-    $os = detectOS($userAgent);
+    $browser = visitor_browser($userAgent);
+    $os = visitor_os($userAgent);
 
     // Lokalizacja i dostawca internetu przez ip-api.com (bez klucza, limit 45 zapytań na minutę)
     $country = 'Unknown';
@@ -199,26 +191,6 @@ function ensureVisitColumns($conn) {
         // Bez nowych kolumn zapis działa jak dawniej
         return false;
     }
-}
-
-function detectBrowser($ua) {
-    if (preg_match('/Edg/i', $ua)) return 'Edge';
-    if (preg_match('/Chrome/i', $ua)) return 'Chrome';
-    if (preg_match('/Firefox/i', $ua)) return 'Firefox';
-    if (preg_match('/Safari/i', $ua)) return 'Safari';
-    if (preg_match('/MSIE|Trident/i', $ua)) return 'IE';
-    if (preg_match('/Opera|OPR/i', $ua)) return 'Opera';
-    return 'Unknown';
-}
-
-function detectOS($ua) {
-    if (preg_match('/iPhone|iPad|iPod/i', $ua)) return 'iOS';
-    if (preg_match('/Android/i', $ua)) return 'Android';
-    if (preg_match('/Windows NT 10/i', $ua)) return 'Windows 10/11';
-    if (preg_match('/Windows/i', $ua)) return 'Windows';
-    if (preg_match('/Mac OS X/i', $ua)) return 'macOS';
-    if (preg_match('/Linux/i', $ua)) return 'Linux';
-    return 'Unknown';
 }
 
 function extractLanguage($acceptLang) {

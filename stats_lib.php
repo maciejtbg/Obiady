@@ -84,6 +84,8 @@ function stats_build(array $rows, array $opts) {
         'recent' => [],
         'keyed30' => 0,
         'short30' => 0,
+        'openings' => [],
+        'openingsByKey' => [],
     ];
 
     foreach ($rows as $r) {
@@ -92,7 +94,7 @@ function stats_build(array $rows, array $opts) {
         $scroll = (int)($r['scroll_depth'] ?? 0);
         // Starsza wersja skryptu zapisywała do 3 wierszy na wejście (otwarcie, po 30 s,
         // zamknięcie); otwarcie to wiersz bez czasu i przewinięcia. Nowa: 1 wiersz z kluczem.
-        if ($key === '' && ($time !== 0 || $scroll !== 0)) continue;
+        $isOpening = !($key === '' && ($time !== 0 || $scroll !== 0));
         try {
             $t = (new DateTimeImmutable((string)$r['visit_date'], $opts['storedTz']))->setTimezone($pl);
         } catch (Exception $e) {
@@ -110,10 +112,29 @@ function stats_build(array $rows, array $opts) {
         } else {
             $group = 'inni';
         }
-        $report['groups'][$group]++;
-
         $os = stats_os_label((string)($r['os'] ?? ''), $device);
         $fp = implode('|', [$os, $r['browser'] ?? '', $r['screen_resolution'] ?? '', $r['language'] ?? '', $r['isp'] ?? '']);
+        if ($group !== 'boty') {
+            $place = array_filter([(string)($r['isp'] ?? ''), (string)($r['city'] ?? '')], function ($v) {
+                return $v !== '' && $v !== 'Unknown';
+            });
+            // Okres obecności na stronie: nowa wizyta od otwarcia przez zapisany czas,
+            // stary wiersz z czasem kończy się w chwili zapisu
+            $from = $isOpening ? $t->getTimestamp() : $t->getTimestamp() - $time;
+            $to = $isOpening ? $t->getTimestamp() + ($key !== '' ? $time : 0) : $t->getTimestamp();
+            $report['openings'][] = [
+                't' => $t,
+                'from' => $from,
+                'to' => $to,
+                'group' => $group,
+                'fp' => $fp,
+                'device' => stats_device_kind($device) . ', ' . $os . ', ' . ($r['browser'] ?? ''),
+                'place' => implode(', ', $place),
+            ];
+            if ($key !== '') $report['openingsByKey'][$key] = count($report['openings']) - 1;
+        }
+        if (!$isOpening) continue;
+        $report['groups'][$group]++;
         $month = $t->format('Y-m');
         if (isset($months[$month])) {
             if ($group === 'inni') {
@@ -292,6 +313,324 @@ function stats_render_errors(array $ctx) {
     return ob_get_clean();
 }
 
+// ---------------------------------------------------------------
+// Wgrywane pliki z jadłospisem (menu_history + dziennik upload_logs)
+// ---------------------------------------------------------------
+
+const STATS_MONTH_STEMS = ['stycz', 'lut', 'mar', 'kwie', 'maj', 'czerw', 'lip', 'sierp', 'wrze', 'pazdz', 'listop', 'grud'];
+const STATS_UPLOAD_GUESS_BEFORE = 3600; // wizyta skończona najwyżej godzinę przed wgraniem
+const STATS_UPLOAD_GUESS_AFTER = 300;
+
+function stats_plural($n, $one, $few, $many) {
+    if ($n === 1) return $one;
+    $last = $n % 10;
+    $lastTwo = $n % 100;
+    return ($last >= 2 && $last <= 4 && ($lastTwo < 12 || $lastTwo > 14)) ? $few : $many;
+}
+
+// Małe litery bez polskich znaków i zbędnych spacji (do porównań i nazw plików)
+function stats_fold($text) {
+    $map = ['ą' => 'a', 'ć' => 'c', 'ę' => 'e', 'ł' => 'l', 'ń' => 'n', 'ó' => 'o', 'ś' => 's', 'ź' => 'z', 'ż' => 'z',
+        'Ą' => 'a', 'Ć' => 'c', 'Ę' => 'e', 'Ł' => 'l', 'Ń' => 'n', 'Ó' => 'o', 'Ś' => 's', 'Ź' => 'z', 'Ż' => 'z'];
+    return trim(preg_replace('/\s+/', ' ', strtolower(strtr((string)$text, $map))));
+}
+
+function stats_dish_key($text) {
+    return rtrim(stats_fold($text), ' .,;');
+}
+
+/**
+ * Miesiąc, dni i ceny jadłospisu z wpisu menu_history. Miesiąc jak w script.js
+ * (historyMenuLabel): z wyniku parsera, z dat dni albo z nazwy pliku.
+ */
+function stats_menu_info($filename, $json) {
+    $data = json_decode((string)$json, true);
+    if (!is_array($data)) $data = [];
+    $month = (int)($data['Month'] ?? 0);
+    $year = (int)($data['Year'] ?? 0);
+    $name = stats_fold($filename);
+    $days = null;
+    if (isset($data['Days']) && is_array($data['Days'])) {
+        $days = [];
+        $votes = [];
+        foreach ($data['Days'] as $day) {
+            $date = (string)($day['date'] ?? '');
+            if (!preg_match('/^(\d\d)\.(\d\d)$/', $date, $m)) continue;
+            $days[$date] = [stats_dish_key($day['zupa'] ?? ''), stats_dish_key($day['drugieDanie'] ?? '')];
+            $votes[(int)$m[2]] = ($votes[(int)$m[2]] ?? 0) + 1;
+        }
+        if (!$month && $votes) {
+            arsort($votes);
+            $month = (int)array_key_first($votes);
+        }
+    }
+    if (!$year && preg_match('/20\d\d/', $name, $m)) $year = (int)$m[0];
+    if (!$month) {
+        foreach (STATS_MONTH_STEMS as $i => $stem) {
+            if (strpos($name, $stem) !== false) {
+                $month = $i + 1;
+                break;
+            }
+        }
+    }
+    if (!$month && preg_match('/(?:^|[^\d])(0?[1-9]|1[0-2])[._-]20\d\d/', $name, $m)) $month = (int)$m[1];
+    return [
+        'month' => $month,
+        'year' => $year,
+        'days' => $days,
+        'text' => $days === null ? stats_fold($data['TextResult'] ?? '') : '',
+        'prices' => isset($data['Prices']) && is_array($data['Prices']) ? $data['Prices'] : null,
+    ];
+}
+
+// Różnice między dwiema wersjami jadłospisu za ten sam miesiąc (pusta lista: ta sama treść)
+function stats_menu_diff(array $old, array $new) {
+    if ($old['days'] !== null && $new['days'] !== null) {
+        $changes = [];
+        $dates = array_unique(array_merge(array_keys($old['days']), array_keys($new['days'])));
+        usort($dates, function ($a, $b) {
+            return strcmp(substr($a, 3, 2) . substr($a, 0, 2), substr($b, 3, 2) . substr($b, 0, 2));
+        });
+        foreach ($dates as $date) {
+            if (!isset($old['days'][$date])) {
+                $changes[] = $date . ': nowy dzień';
+                continue;
+            }
+            if (!isset($new['days'][$date])) {
+                $changes[] = $date . ': dzień usunięty';
+                continue;
+            }
+            $what = [];
+            if ($old['days'][$date][0] !== $new['days'][$date][0]) $what[] = 'zupa';
+            if ($old['days'][$date][1] !== $new['days'][$date][1]) $what[] = 'drugie danie';
+            if ($what) $changes[] = $date . ': ' . implode(' i ', $what);
+        }
+        if ($old['prices'] !== null && $new['prices'] !== null && $old['prices'] != $new['prices']) $changes[] = 'ceny';
+        return $changes;
+    }
+    if ($old['days'] === null && $new['days'] === null) {
+        return $old['text'] === $new['text'] ? [] : ['inna treść'];
+    }
+    return ['inny sposób odczytu pliku, porównanie niemożliwe'];
+}
+
+/**
+ * Kto wgrał plik. Z dziennika (od wersji z listopada 2026): właściciel albo urządzenie
+ * z wizyty o tym samym kluczu. Dla starszych wgrań szacunek: ostatnie wejście na stronę
+ * najwyżej godzinę przed wgraniem.
+ */
+function stats_upload_who($log, array $openings, array $openingsByKey, DateTimeImmutable $t) {
+    if ($log) {
+        $key = (string)($log['visit_key'] ?? '');
+        $visit = $key !== '' && isset($openingsByKey[$key]) ? $openings[$openingsByKey[$key]] : null;
+        if (!empty($log['is_owner']) || ($visit && $visit['group'] !== 'inni')) {
+            return ['label' => 'Ty', 'group' => 'ty', 'estimated' => false, 'device' => 'ty'];
+        }
+        if ($visit) {
+            return ['label' => $visit['device'] . ($visit['place'] !== '' ? ' · ' . $visit['place'] : ''), 'group' => 'inni', 'estimated' => false, 'device' => $visit['fp']];
+        }
+        $label = trim(($log['browser'] ?? '') . ', ' . ($log['os'] ?? ''), ', ');
+        return ['label' => $label !== '' ? $label : 'inna osoba', 'group' => 'inni', 'estimated' => false,
+            'device' => ($log['browser'] ?? '') . '|' . ($log['os'] ?? '') . '|' . ($log['ip_anonymized'] ?? '')];
+    }
+    $best = null;
+    $at = $t->getTimestamp();
+    foreach ($openings as $o) {
+        if ($at < $o['from'] - STATS_UPLOAD_GUESS_AFTER || $at > $o['to'] + STATS_UPLOAD_GUESS_BEFORE) continue;
+        // 0: ktoś był wtedy na stronie; dalej: ile minęło od końca jego wizyty
+        $score = $at >= $o['from'] && $at <= $o['to'] ? 0 : ($at > $o['to'] ? $at - $o['to'] : STATS_UPLOAD_GUESS_BEFORE + $o['from'] - $at);
+        if ($best === null || $score < $best[0]) $best = [$score, $o];
+    }
+    if (!$best) return ['label' => 'nie wiadomo', 'group' => '?', 'estimated' => false, 'device' => '?'];
+    $o = $best[1];
+    if ($o['group'] !== 'inni') return ['label' => 'Ty', 'group' => 'ty', 'estimated' => true, 'device' => 'ty'];
+    return ['label' => $o['device'] . ($o['place'] !== '' ? ' · ' . $o['place'] : ''), 'group' => 'inni', 'estimated' => true, 'device' => $o['fp']];
+}
+
+/**
+ * $history: wiersze menu_history (id, filename, upload_ts, converted_text),
+ * $logs: wiersze upload_logs, $report: wynik stats_build (wejścia do ustalenia osoby).
+ */
+function stats_uploads_build(array $history, array $logs, array $report, DateTimeImmutable $now) {
+    $pl = new DateTimeZone('Europe/Warsaw');
+    $utc = new DateTimeZone('UTC');
+    $since30 = $now->modify('-30 days');
+    $since365 = $now->modify('-365 days');
+    $openings = $report['openings'] ?? [];
+    $byKey = $report['openingsByKey'] ?? [];
+
+    $logByHistory = [];
+    $attempts = [];
+    foreach ($logs as $log) {
+        try {
+            $t = (new DateTimeImmutable((string)$log['uploaded_utc'], $utc))->setTimezone($pl);
+        } catch (Exception $e) {
+            continue;
+        }
+        if (!empty($log['history_id'])) $logByHistory[(int)$log['history_id']] = $log;
+        $attempts[] = ['t' => $t, 'log' => $log, 'who' => stats_upload_who($log, $openings, $byKey, $t)];
+    }
+
+    // Udane wgrania pogrupowane według miesiąca jadłospisu
+    $months = [];
+    foreach ($history as $row) {
+        $ts = (int)($row['upload_ts'] ?? 0);
+        if (!$ts) continue;
+        $t = (new DateTimeImmutable('@' . $ts))->setTimezone($pl);
+        $info = stats_menu_info($row['filename'] ?? '', $row['converted_text'] ?? '');
+        $key = $info['month'] && $info['year'] ? sprintf('%04d-%02d', $info['year'], $info['month']) : 'nieznany';
+        $log = $logByHistory[(int)$row['id']] ?? null;
+        $months[$key][] = [
+            't' => $t,
+            'filename' => (string)($row['filename'] ?? ''),
+            'info' => $info,
+            'log' => $log,
+            'sha1' => $log ? (string)$log['file_sha1'] : '',
+            'who' => stats_upload_who($log, $openings, $byKey, $t),
+        ];
+    }
+    krsort($months);
+
+    $monthRows = [];
+    foreach ($months as $key => $uploads) {
+        usort($uploads, function ($a, $b) {
+            return $a['t'] <=> $b['t'];
+        });
+        $versions = [];
+        foreach ($uploads as $i => $u) {
+            if ($i === 0) {
+                $uploads[$i]['compare'] = 'pierwsze wgranie';
+                $uploads[$i]['changes'] = [];
+                $versions[] = $u['info'];
+                continue;
+            }
+            $prev = $uploads[$i - 1];
+            $changes = stats_menu_diff($prev['info'], $u['info']);
+            if ($u['sha1'] !== '' && $u['sha1'] === $prev['sha1']) {
+                $compare = 'ten sam plik';
+            } elseif (!$changes) {
+                $compare = $u['sha1'] !== '' && $prev['sha1'] !== '' ? 'inny plik, ta sama treść' : 'ta sama treść';
+            } else {
+                $compare = 'zmiany: ' . count($changes) . ' ' . stats_plural(count($changes), 'pozycja', 'pozycje', 'pozycji');
+            }
+            $uploads[$i]['compare'] = $compare;
+            $uploads[$i]['changes'] = $changes;
+            $isNew = true;
+            foreach ($versions as $v) {
+                if (!stats_menu_diff($v, $u['info'])) {
+                    $isNew = false;
+                    break;
+                }
+            }
+            if ($isNew) $versions[] = $u['info'];
+        }
+        $monthRows[] = ['key' => $key, 'uploads' => $uploads, 'versions' => count($versions)];
+    }
+
+    // Próby z dziennika: udane, nieudane, kto wgrywał
+    $summary = ['all' => 0, 'ok' => 0, 'failed' => 0, 'ty' => 0, 'inni' => 0, 'devices' => [], 'failed30' => 0, 'slow' => 0];
+    $failures = [];
+    foreach ($attempts as $a) {
+        $failed = $a['log']['status'] !== 'ok';
+        if ($failed && $a['t'] >= $since30) $summary['failed30']++;
+        if ($a['t'] < $since365) continue;
+        $summary['all']++;
+        $summary[$failed ? 'failed' : 'ok']++;
+        if ($a['who']['group'] === 'ty') {
+            $summary['ty']++;
+        } else {
+            $summary['inni']++;
+            $summary['devices'][$a['who']['device']] = true;
+        }
+        if ((int)$a['log']['duration_ms'] > 30000) $summary['slow']++;
+        if ($failed) $failures[] = $a;
+    }
+    $summary['devices'] = count($summary['devices']);
+    $logsSince = null;
+    foreach ($attempts as $a) {
+        if ($logsSince === null || $a['t'] < $logsSince) $logsSince = $a['t'];
+    }
+
+    return [
+        'months' => $monthRows,
+        'summary' => $summary,
+        'failures' => array_slice(array_reverse($failures), 0, 20),
+        'logsSince' => $logsSince,
+    ];
+}
+
+function stats_size($bytes) {
+    $bytes = (int)$bytes;
+    if ($bytes <= 0) return '';
+    return $bytes >= 1048576 ? str_replace('.', ',', (string)round($bytes / 1048576, 1)) . ' MB' : max(1, round($bytes / 1024)) . ' kB';
+}
+
+function stats_render_uploads(array $up) {
+    $s = $up['summary'];
+    ob_start();
+    ?>
+    <div class="card">
+        <h2>📄 Wgrywane pliki z jadłospisem</h2>
+        <?php if ($up['logsSince']): ?>
+            <p>Ostatnie 12 miesięcy: <strong><?= (int)$s['all'] ?></strong> <?= stats_plural($s['all'], 'próba', 'próby', 'prób') ?> wgrania,
+                udanych <?= (int)$s['ok'] ?>, nieudanych <strong<?= $s['failed'] ? ' class="warn"' : '' ?>><?= (int)$s['failed'] ?></strong>.
+                Wgrywali: Ty <?= (int)$s['ty'] ?>, inni <?= (int)$s['inni'] ?><?= $s['inni'] ? ' (' . (int)$s['devices'] . ' ' . stats_plural($s['devices'], 'urządzenie', 'urządzenia', 'urządzeń') . ')' : '' ?>.
+                <?= $s['slow'] ? 'Dłużej niż 30 sekund przetwarzało się ' . (int)$s['slow'] . '.' : '' ?></p>
+        <?php endif; ?>
+        <p class="muted">Dokładne dane (kto, rozmiar i odcisk pliku, błędy) zapisują się <?= $up['logsSince'] ? 'od ' . stats_h($up['logsSince']->format('d.m.Y')) : 'od pierwszego wgrania na nowej wersji strony' ?>.
+            Przy starszych wgraniach osoba jest ustalona w przybliżeniu (szacunek: kto był wtedy na stronie albo wyszedł z niej najwyżej godzinę wcześniej), a porównanie wersji opiera się na treści.</p>
+
+        <h3>Za jakie miesiące i czy pliki się różnią</h3>
+        <div class="scroll"><table>
+            <tr><th>Wgrano</th><th>Plik</th><th>Kto</th><th>Względem poprzedniego za ten miesiąc</th></tr>
+            <?php if (!$up['months']): ?>
+            <tr><td colspan="4" class="muted">Na liście nie ma jeszcze żadnego jadłospisu.</td></tr>
+            <?php endif; ?>
+            <?php foreach ($up['months'] as $m):
+                $count = count($m['uploads']);
+                $title = $m['key'] === 'nieznany' ? 'Miesiąc nierozpoznany' : stats_month_name($m['key']);
+                $meta = $count . ' ' . stats_plural($count, 'wgranie', 'wgrania', 'wgrań')
+                    . ($count > 1 ? ', ' . $m['versions'] . ' ' . stats_plural($m['versions'], 'wersja', 'wersje', 'wersji') : ''); ?>
+            <tr class="group"><td colspan="4"><?= stats_h($title) ?> <small class="muted">· <?= stats_h($meta) ?></small></td></tr>
+                <?php foreach ($m['uploads'] as $u):
+                    $log = $u['log'];
+                    $details = array_slice($u['changes'], 0, 8);
+                    $more = count($u['changes']) - count($details); ?>
+            <tr<?= $u['changes'] ? ' class="alert"' : '' ?>>
+                <td><?= stats_h($u['t']->format('d.m.Y H:i')) ?></td>
+                <td><?= stats_h($u['filename']) ?><?= $log ? '<br><small class="muted">' . stats_h(trim(stats_size($log['file_size']) . ($log['from_cache'] ? ' · ten plik był już wgrany' : '') . ($log['duration_ms'] ? ' · ' . str_replace('.', ',', (string)round($log['duration_ms'] / 1000, 1)) . ' s' : ''), ' ·')) . '</small>' : '' ?></td>
+                <td><?= stats_h($u['who']['label']) ?><?= $u['who']['estimated'] ? ' <small class="muted">(szacunek)</small>' : '' ?></td>
+                <td><?= stats_h($u['compare']) ?>
+                    <?php if ($details): ?><br><small class="muted"><?= stats_h(implode('; ', $details) . ($more > 0 ? '; i jeszcze ' . $more : '')) ?></small><?php endif; ?>
+                </td>
+            </tr>
+                <?php endforeach; ?>
+            <?php endforeach; ?>
+        </table></div>
+
+        <h3>Nieudane wgrania (12 miesięcy)</h3>
+        <?php if (!$up['failures']): ?>
+            <p class="muted"><?= $up['logsSince'] ? 'Brak nieudanych prób zapisanych na serwerze.' : 'Nieudane próby będą tu widoczne od pierwszego wgrania na nowej wersji strony.' ?>
+                Próby, w których serwer w ogóle nie odpowiedział (połączenie, ochrona hostingu), widać tylko w karcie „Możliwe problemy”.</p>
+        <?php else: ?>
+            <div class="scroll"><table>
+                <tr><th>Kiedy</th><th>Plik</th><th>Powód</th><th>Kto</th></tr>
+                <?php foreach ($up['failures'] as $f):
+                    $log = $f['log']; ?>
+                <tr class="alert">
+                    <td><?= stats_h($f['t']->format('d.m.Y H:i')) ?></td>
+                    <td><?= stats_h($log['filename'] !== '' ? $log['filename'] : '(bez pliku)') ?><?= stats_size($log['file_size']) ? '<br><small class="muted">' . stats_h(stats_size($log['file_size'])) . '</small>' : '' ?></td>
+                    <td><?= stats_h($log['error'] !== '' ? $log['error'] : 'nieznany') ?><?= $log['status'] === 'awaria' ? ' <small class="muted">(awaria serwera)</small>' : '' ?></td>
+                    <td><?= stats_h($f['who']['label']) ?></td>
+                </tr>
+                <?php endforeach; ?>
+            </table></div>
+        <?php endif; ?>
+    </div>
+    <?php
+    return ob_get_clean();
+}
+
 function stats_month_name($ym) {
     $names = [1 => 'styczeń', 'luty', 'marzec', 'kwiecień', 'maj', 'czerwiec', 'lipiec', 'sierpień', 'wrzesień', 'październik', 'listopad', 'grudzień'];
     [$y, $m] = explode('-', $ym);
@@ -338,6 +677,7 @@ function stats_render(array $ctx) {
         .card { background: #fff; padding: 16px 20px; margin: 16px 0; border-radius: 8px; box-shadow: 0 2px 4px rgba(0,0,0,0.08); }
         h1 { font-size: 24px; margin: 8px 0; }
         h2 { font-size: 18px; margin: 0 0 8px; }
+        h3 { font-size: 15px; margin: 18px 0 4px; }
         .lead, .muted { color: #666; font-size: 13px; }
         .scroll { overflow-x: auto; }
         table { width: 100%; border-collapse: collapse; margin: 8px 0; font-size: 14px; }
@@ -393,7 +733,8 @@ function stats_render(array $ctx) {
     $problemHints = [
         'wizyta_bez_menu' => 'Ktoś wszedł, ale tabela z jadłospisem się nie pokazała: lista się nie wczytała, w bazie nie ma jeszcze jadłospisu albo ktoś wyszedł po sekundzie.',
         'problem_historia' => 'Serwer nie oddał listy jadłospisów (awaria hostingu albo jego ochrona przed botami). Rodzic widzi wtedy pustą stronę.',
-        'problem_plik' => 'Wgrany plik z jadłospisem nie dał się przeczytać.',
+        'problem_plik' => 'Serwer dostał plik, ale go nie odczytał. Powody są w karcie „Wgrywane pliki”.',
+        'problem_plik_polaczenie' => 'Odpowiedź nie dotarła albo była stroną ochrony hostingu zamiast wyniku. Takich prób nie ma w dzienniku wgrań.',
         'problem_menu_ostrzezenia' => 'Czytnik jadłospisu zgłosił uwagi, np. brakujący dzień. Sprawdź bieżący jadłospis na stronie.',
         'problem_komunikat' => 'Treść komunikatów jest w tabeli błędów poniżej (rodzaj „komunikat dla rodzica”).',
     ];
@@ -406,6 +747,7 @@ function stats_render(array $ctx) {
         if ($info[1] !== 'problem') continue;
         $problems[] = [$info[0], $usage['events'][$name]['inni30'] ?? 0, $visits30 ? 'na ' . $visits30 . ' wizyt' : '', $problemHints[$name] ?? ''];
     }
+    $problems[] = ['Nieudane wgrania pliku (wszyscy, zapisane na serwerze)', $ctx['uploads']['summary']['failed30'], '', 'Powody w karcie „Wgrywane pliki” poniżej.'];
     $problems[] = ['Błędy w kodzie strony', $errorsTotal, '', 'Szczegóły w tabeli błędów poniżej.'];
     $anyProblem = false;
     foreach ($problems as $p) if ($p[1] > 0) $anyProblem = true;
@@ -429,6 +771,8 @@ function stats_render(array $ctx) {
     </div>
 
     <?= $ctx['errorsHtml'] ?>
+
+    <?= stats_render_uploads($ctx['uploads']) ?>
 
     <div class="card">
         <h2>Miesiąc po miesiącu</h2>
@@ -570,7 +914,7 @@ function stats_render(array $ctx) {
     <div class="card">
         <p class="muted">
             ℹ️ W bazie zapisuje się adres IP z wyzerowaną końcówką. Miasto i dostawca internetu są ustalane w chwili wizyty przez ip-api.com na podstawie pełnego adresu IP.<br>
-            RODO: wpisy o wizytach są usuwane po 13 miesiącach<?= $ctx['oldest'] ? ' (najstarszy teraz: ' . stats_h($ctx['oldest']->format('d.m.Y')) . ', wszystkich wierszy: ' . (int)$ctx['totalRows'] . ')' : '' ?>, opisy błędów po 6 miesiącach, a anonimowe liczniki funkcji po 25 miesiącach. Rodzice widzą tę informację w stopce strony („Prywatność i statystyki”).
+            RODO: wpisy o wizytach i wgraniach plików są usuwane po 13 miesiącach<?= $ctx['oldest'] ? ' (najstarszy teraz: ' . stats_h($ctx['oldest']->format('d.m.Y')) . ', wszystkich wierszy: ' . (int)$ctx['totalRows'] . ')' : '' ?>, opisy błędów po 6 miesiącach, a anonimowe liczniki funkcji po 25 miesiącach. Rodzice widzą tę informację w stopce strony („Prywatność i statystyki”).
         </p>
     </div>
 </div>

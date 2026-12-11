@@ -2163,9 +2163,17 @@ body.dark-theme .app-toast {
   display: none;
 }
 
+.only-mobile-block {
+  display: none;
+}
+
 @media (max-width: 768px) {
   .only-mobile {
     display: inline;
+  }
+
+  .only-mobile-block {
+    display: block;
   }
 
   .only-desktop {
@@ -2446,6 +2454,244 @@ body.dark-theme .app-toast {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+}
+
+/* Telefon: gotowa wiadomość w aplikacji poczty */
+.phone-send {
+  margin-top: 16px;
+}
+
+.phone-send-note {
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+
+/* Deklaracja jako PDF w załączniku */
+.pdf-mail {
+  margin-top: 14px;
+}
+
+.pdf-mail-note {
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: 0.82rem;
+  line-height: 1.45;
+}
+
+/* Drugie dotknięcie, gdy przeglądarka nie pozwoliła od razu otworzyć „Udostępnij” */
+.share-retry {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  z-index: 100000;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px 12px;
+  width: min(92vw, 420px);
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: 0 10px 40px rgba(23, 33, 27, 0.25);
+  transform: translateX(-50%);
+}
+
+.share-retry p {
+  flex-basis: 100%;
+  margin: 0;
+  font-weight: 650;
+  text-align: center;
+}
+
+/* Ściągawka na ten tydzień (CZĘŚĆ 21) */
+.cheat {
+  display: grid;
+  gap: 14px;
+  margin-bottom: 24px;
+}
+
+.cheat-card {
+  padding: 18px 20px;
+  border: 1px solid var(--border);
+  border-left: 5px solid var(--primary);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
+}
+
+.cheat-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px 16px;
+  margin-bottom: 12px;
+}
+
+.cheat-eyebrow {
+  margin: 0 0 2px;
+  color: var(--primary-strong);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.cheat-title {
+  margin: 0;
+  font-size: 1.15rem;
+  font-weight: 750;
+}
+
+.cheat-sub {
+  margin: 2px 0 0;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.cheat-days {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.cheat-day {
+  display: grid;
+  grid-template-columns: 88px minmax(0, 1fr);
+  gap: 4px 12px;
+  align-items: start;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+}
+
+.cheat-day.is-today {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+}
+
+.cheat-day.is-past {
+  opacity: 0.6;
+}
+
+.cheat-date strong {
+  display: block;
+  font-variant-numeric: tabular-nums;
+}
+
+.cheat-today {
+  display: inline-block;
+  margin-top: 2px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--primary);
+  color: #fff;
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.cheat-status {
+  display: inline-block;
+  font-size: 0.88rem;
+  font-weight: 700;
+}
+
+.cheat-status.s-full { color: var(--primary-strong); }
+.cheat-status.s-soup { color: var(--soup); }
+.cheat-status.s-main { color: var(--main); }
+.cheat-status.s-none,
+.cheat-status.s-nothing,
+.cheat-status.s-unknown { color: var(--muted); font-weight: 600; }
+
+.cheat-dishes {
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.86rem;
+}
+
+.cheat-dishes li + li {
+  margin-top: 2px;
+}
+
+@media (max-width: 480px) {
+  .cheat-card {
+    padding: 14px;
+  }
+
+  .cheat-day {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .cheat-date {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .cheat-today {
+    margin-top: 0;
+  }
+}
+
+/* Kalendarz na lodówkę: rozmiar i układ kartki */
+.fridge-format {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.fridge-format .seg {
+  margin-bottom: 0;
+}
+
+.fridge-format .seg-option span {
+  padding-right: 4px;
+  padding-left: 4px;
+  white-space: nowrap;
+}
+
+.fridge-format-note {
+  margin: 8px 2px 0;
+  color: var(--muted);
+  font-size: 0.8rem;
+  line-height: 1.4;
+}
+
+/* Kalendarz na lodówkę: opcja z kwotami */
+.fridge-amounts {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 12px 0 0;
+  cursor: pointer;
+}
+
+.fridge-amounts input {
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  margin-top: 2px;
+  accent-color: var(--primary);
+}
+
+.fridge-amounts strong,
+.fridge-amounts small {
+  display: block;
+}
+
+.fridge-amounts strong {
+  font-size: 0.92rem;
+}
+
+.fridge-amounts small {
+  color: var(--muted);
+  font-size: 0.8rem;
 }
 
 /* Informacja o prywatności w stopce */

@@ -38,6 +38,7 @@ try {
                 id, 
                 filename, 
                 converted_text, 
+                UNIX_TIMESTAMP(upload_date) AS upload_ts,
                 DATE_FORMAT(upload_date, '%d.%m.%Y %H:%i') as upload_date 
               FROM menu_history 
               ORDER BY id DESC 
@@ -58,7 +59,7 @@ try {
             'id' => (int)$row['id'],
             'filename' => $row['filename'],
             'converted_text' => $row['converted_text'],
-            'upload_date' => $row['upload_date']
+            'upload_date' => polishTime($row['upload_ts'], 'd.m.Y H:i', $row['upload_date'])
         ];
     }
     
@@ -80,4 +81,10 @@ try {
 }
 
 $conn->close();
-?>
+
+// Baza zapisuje czas w swojej strefie (serwer w USA); UNIX_TIMESTAMP zamienia go na
+// czas uniwersalny, a tu na polski
+function polishTime($timestamp, $format, $fallback) {
+    if (!$timestamp) return $fallback;
+    return (new DateTime('@' . (int)$timestamp))->setTimezone(new DateTimeZone('Europe/Warsaw'))->format($format);
+}

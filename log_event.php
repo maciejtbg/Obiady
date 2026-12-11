@@ -9,7 +9,6 @@ error_reporting(E_ALL);
 ini_set('display_errors', 0);
 header('Content-Type: application/json; charset=utf-8');
 
-const OWNER_COOKIE = 'obiady_wlasciciel';
 const COUNTS_KEEP_MONTHS = 25;
 const MAX_EVENTS = 40;
 
@@ -37,12 +36,13 @@ if (!$names || preg_match('#/(test\d*|new)(/|$)#i', $page)) {
 }
 
 require_once __DIR__ . '/db_config.php';
+require_once __DIR__ . '/visitor_lib.php';
 if (!isset($conn) || !$conn) {
     echo json_encode(['success' => false]);
     exit;
 }
 
-$owner = (!empty($_COOKIE[OWNER_COOKIE]) || in_array(anonymizedIp(), ownNetworks(), true)) ? 1 : 0;
+$owner = visitor_is_owner() ? 1 : 0;
 $day = (new DateTime('now', new DateTimeZone('Europe/Warsaw')))->format('Y-m-d');
 
 try {
@@ -75,18 +75,3 @@ try {
     echo json_encode(['success' => false]);
 }
 $conn->close();
-
-function anonymizedIp() {
-    $parts = explode('.', $_SERVER['REMOTE_ADDR'] ?? '');
-    if (count($parts) !== 4) return '';
-    $parts[3] = '0';
-    return implode('.', $parts);
-}
-
-// Twoje sieci ze stats_config.php (hasło zostaje w zasięgu tej funkcji)
-function ownNetworks() {
-    if (!file_exists(__DIR__ . '/stats_config.php')) return [];
-    $stats_own_networks = [];
-    require __DIR__ . '/stats_config.php';
-    return array_values(array_map('strval', (array)$stats_own_networks));
-}

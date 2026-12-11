@@ -24,7 +24,7 @@ try {
         exit;
     }
     
-    $stmt = $conn->prepare("SELECT id, filename, upload_date FROM menu_history WHERE filename = ? ORDER BY upload_date DESC LIMIT 1");
+    $stmt = $conn->prepare("SELECT id, filename, upload_date, UNIX_TIMESTAMP(upload_date) AS upload_ts FROM menu_history WHERE filename = ? ORDER BY upload_date DESC LIMIT 1");
     $stmt->bind_param("s", $filename);
     $stmt->execute();
     $result = $stmt->get_result();
@@ -35,7 +35,10 @@ try {
             'file' => [
                 'id' => $row['id'],
                 'filename' => $row['filename'],
-                'upload_date' => $row['upload_date']
+                // Czas polski (baza stoi w strefie USA), bo strona liczy z niego „x godzin temu”
+                'upload_date' => $row['upload_ts']
+                    ? (new DateTime('@' . (int)$row['upload_ts']))->setTimezone(new DateTimeZone('Europe/Warsaw'))->format('Y-m-d H:i:s')
+                    : $row['upload_date']
             ]
         ]);
     } else {

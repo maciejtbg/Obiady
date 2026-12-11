@@ -735,6 +735,7 @@ function checkFileExists(filename) {
 // Ten sam plik jest już na wspólnej liście: proponujemy otwarcie zapisanego wyniku
 // (bez ponownego przetwarzania i zużywania limitów usług)
 function showDuplicateModal(fileData, onConfirm) {
+  countUsage('plik_juz_na_liscie');
   const raw = String(fileData.upload_date || '');
   const when = getTimeAgo(raw);
   const date = raw.match(/^(\d{4})-(\d\d)-(\d\d)/);
@@ -782,6 +783,7 @@ function getTimeAgo(dateString) {
 function uploadAndConvert(file) {
   const formData = new FormData();
   formData.append('file', file);
+  if (analyticsVisitKey) formData.append('visit', analyticsVisitKey);
   loadingSpinner.classList.remove('d-none');
   
   if (toggleDebugCheckbox.checked) {
@@ -817,7 +819,7 @@ function uploadAndConvert(file) {
         }
         document.getElementById('warningBox').classList.remove('d-none');
         loadingSpinner.classList.add('d-none');
-        countUsage('problem_plik');
+        countUsage('problem_plik_polaczenie');
         return;
       }
       
@@ -847,7 +849,7 @@ function uploadAndConvert(file) {
       if (toggleDebugCheckbox.checked) {
         debugBox.innerHTML += '<br>❌ Błąd podczas przesyłania pliku: ' + error.message;
       }
-      countUsage('problem_plik');
+      countUsage('problem_plik_polaczenie');
       document.getElementById('warningBox').classList.remove('d-none');
     })
     .finally(() => {
@@ -880,8 +882,8 @@ function updateDishVisualState(cell, isChecked) {
 // bez niego rok wyliczamy jak dawniej z dzisiejszej daty
 let menuYearFromFile = null;
 
-// Dni ustawowo wolne (DD.MM): szkoła jest zamknięta, więc ich brak w jadłospisie
-// to nie błąd. Wielkanoc według algorytmu Meeusa/Jonesa/Butchera.
+// Dni wolne od zajęć (DD.MM): święta ustawowe i przerwy świąteczne. Szkoła jest wtedy
+// zamknięta, więc ich brak w jadłospisie to nie błąd. Wielkanoc według algorytmu Meeusa/Jonesa/Butchera.
 function polishHolidays(year) {
   const a = year % 19;
   const b = Math.floor(year / 100);
@@ -903,7 +905,9 @@ function polishHolidays(year) {
   };
   const fixed = ['01.01', '06.01', '01.05', '03.05', '15.08', '01.11', '11.11', '25.12', '26.12'];
   if (year >= 2025) fixed.push('24.12'); // Wigilia jest wolna od 2025 roku
-  return new Set([...fixed, afterEaster(1), afterEaster(60)]); // poniedziałek wielkanocny, Boże Ciało
+  // Zimowa przerwa świąteczna 23–31 grudnia i wiosenna od czwartku przed Wielkanocą do wtorku po niej
+  for (let d = 23; d <= 31; d++) fixed.push(`${d}.12`);
+  return new Set([...fixed, afterEaster(-3), afterEaster(-2), afterEaster(1), afterEaster(2), afterEaster(60)]);
 }
 
 // Parser zgłasza brakujące dni robocze; święta pomijamy (także w jadłospisach już zapisanych na liście)
@@ -1299,12 +1303,19 @@ function renderMenuCalendar(parsedDates, monthNumber, monthName, ctx) {
     document.getElementById('fridgeCalendarSection')?.classList.remove('d-none');
     document.getElementById('mobileTotalBar')?.classList.remove('d-none');
 
-    // Przywróć zapisane wybory użytkownika (jeśli istnieją dla tego miesiąca)
+    // Przywróć zapisane wybory użytkownika (jeśli istnieją dla tego miesiąca), a gdy
+    // przeglądarka ich nie ma, wybory z ostatniej wysłanej deklaracji na ten miesiąc
     const monthYear = getMonthYear();
-    const savedSelections = loadSelections(monthYear);
+    let savedSelections = loadSelections(monthYear);
+    const declared = savedSelections ? null : getDeclaredSelections(getMenuPeriod());
+    if (declared) savedSelections = declared.selections;
     if (savedSelections) {
       applySelections(savedSelections);
       console.log(`✅ Przywrócono wybory dla ${monthYear}`);
+    }
+    if (declared) {
+      saveSelections();
+      showSimpleToast(`Wybory z deklaracji wysłanej ${formatDateTime(declared.sentAt)}`, 'success');
     }
     // Lista "Czego dziecko nie je" (CZĘŚĆ 18): w nowym miesiącu odznacza sama
     const foodChange = reconcileFoodRules(!savedSelections);
@@ -1983,6 +1994,7 @@ function cleanupAndShowSuccess(copyContainer, selection, showNotification = true
 
 function showEmailForm() {
   syncFormData('pdf'); // Synchronizuj dane z PDF do EMAIL
+  updatePdfMailNotes();
   document.getElementById('emailFormSection').classList.remove('d-none');
   document.getElementById('pdfFormSection').classList.add('d-none');
   document.getElementById('emailFormSection').scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -2197,6 +2209,70 @@ function sendViaLocalClient() {
   recordDeclarationSend('local', emailTo);
 }
 
+// Telefon: Gmail otwarty przez mail.google.com gubił adresata i temat, a tabelę trzeba
+// było kopiować i wklejać. Link mailto otwiera aplikację poczty z adresatem, tematem
+// i treścią deklaracji (zwykły tekst: tabela jako dni tydzień po tygodniu).
+function declarationEmailText(html) {
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const clean = text => String(text || '').replace(/\s+/g, ' ').trim();
+  const weekdays = ['pn', 'wt', 'śr', 'cz', 'pt'];
+  const lines = [];
+  const blank = () => {
+    if (lines.length && lines[lines.length - 1] !== '') lines.push('');
+  };
+  [...doc.body.children].forEach(el => {
+    if (el.classList.contains('header')) {
+      el.querySelectorAll('h2').forEach(h => lines.push(clean(h.textContent)));
+      blank();
+    } else if (el.tagName === 'P') {
+      lines.push(clean(el.textContent));
+    } else if (el.tagName === 'TABLE') {
+      blank();
+      el.querySelectorAll('tr').forEach(tr => {
+        const cells = [...tr.cells].map((td, i) => {
+          const parts = td.querySelectorAll('div');
+          return parts.length >= 2 ? `${weekdays[i] || ''} ${clean(parts[0].textContent)}: ${clean(parts[1].textContent)}`.trim() : '';
+        }).filter(Boolean);
+        if (cells.length) lines.push(cells.join('  |  '));
+      });
+      blank();
+    } else if (el.tagName === 'H4') {
+      blank();
+      lines.push(clean(el.textContent));
+    } else if (el.tagName === 'OL') {
+      [...el.children].forEach((li, i) => lines.push(`${i + 1}. ${clean(li.textContent)}`));
+      blank();
+    }
+  });
+  return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+function buildMailtoUrl(to, subject, body) {
+  const address = String(to || '').split(/[,;\s]+/).filter(Boolean)
+    .map(item => encodeURIComponent(item).replace(/%40/g, '@')).join(',');
+  return `mailto:${address}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body.replace(/\r?\n/g, '\r\n'))}`;
+}
+
+// Osobna funkcja, żeby test mógł podejrzeć link zamiast otwierać pocztę
+function openMailtoLink(url) {
+  window.location.href = url;
+}
+
+function sendFromPhone() {
+  flushDeclarationRefresh(); // tabela zgodna z ostatnimi zmianami
+  const emailTo = document.getElementById('emailTo').value.trim();
+  if (!emailTo) {
+    showSimpleToast('Wpisz e-mail odbiorcy', 'info');
+    document.getElementById('emailTo').focus();
+    return;
+  }
+  const childName = document.getElementById('childName').value || 'Dziecko';
+  const subject = `Deklaracja obiadowa - ${childName} - ${getMonthYear()}`;
+  const url = buildMailtoUrl(emailTo, subject, declarationEmailText(generateEmailHTML()));
+  recordDeclarationSend('telefon', emailTo);
+  openMailtoLink(url);
+}
+
 // STARA funkcja zachowana dla kompatybilności (używana np. przez copyDeclarationTable)
 function copyHTMLToClipboard(htmlContent) {
   copyRichHTMLToClipboard(htmlContent, null);
@@ -2374,6 +2450,7 @@ function showPDFForm() {
   loadPdfLibraries().catch(() => {});
   loadScriptOnce(LAZY_SCRIPTS.html2canvas).catch(() => {});
   syncFormData('email'); // Synchronizuj dane z EMAIL do PDF
+  updatePdfMailNotes();
   document.getElementById('pdfFormSection').classList.remove('d-none');
   document.getElementById('emailFormSection').classList.add('d-none');
   document.getElementById('signatureSection').classList.add('d-none');
@@ -2396,101 +2473,203 @@ function toggleSignatureSection() {
   }
 }
 
-async function generatePDFWithoutSignature() {
+// Dane do PDF z formularza (i podpis). Zwraca null, gdy czegoś brakuje; komunikat już widać.
+function readDeclarationPdfInput(withSignature) {
   flushDeclarationRefresh(); // tabela zgodna z ostatnimi zmianami
-  const declarationTable = document.querySelector('#declarationTableContainer table');
-  if (!declarationTable) {
+  const table = document.querySelector('#declarationTableContainer table');
+  if (!table) {
     alert('❌ Najpierw wygeneruj tabelę deklaracji!');
-    return;
+    return null;
   }
-  
-  const childName = document.getElementById('childNamePDF').value.trim() || '';
-  const childClass = document.getElementById('childClassPDF').value.trim() || '';
-  const healthNotes = document.getElementById('healthNotesPDF').value.trim() || 'brak';
-  const monthYear = getMonthYear();
+
+  let signatureImage = null;
+  if (withSignature) {
+    if (!signatureCanvas || !signatureCtx) {
+      alert('⚠️ Błąd: Canvas podpisu nie został zainicjalizowany!');
+      return null;
+    }
+    const canvasData = signatureCtx.getImageData(0, 0, signatureCanvas.width, signatureCanvas.height);
+    if (!canvasData.data.some(channel => channel !== 0)) {
+      alert('⚠️ Proszę najpierw złożyć podpis!');
+      return null;
+    }
+    signatureImage = signatureCanvas.toDataURL('image/png');
+  }
+
   const firstCoursePrice = document.getElementById('firstCoursePrice').value;
   const secondCoursePrice = document.getElementById('secondCoursePrice').value;
-  const totalPrice = getComboPriceValue(firstCoursePrice, secondCoursePrice);
-  // const totalPrice = 21.00; // Stała wartość 21.00 zł
-  
+  return {
+    childName: document.getElementById('childNamePDF').value.trim() || '',
+    childClass: document.getElementById('childClassPDF').value.trim() || '',
+    healthNotes: document.getElementById('healthNotesPDF').value.trim() || 'brak',
+    monthYear: getMonthYear(),
+    firstCoursePrice,
+    secondCoursePrice,
+    totalPrice: getComboPriceValue(firstCoursePrice, secondCoursePrice),
+    table,
+    signatureImage
+  };
+}
+
+function buildDeclarationPdf(input) {
+  return createPDFDocument(input.childName, input.childClass, input.monthYear, input.firstCoursePrice,
+    input.secondCoursePrice, input.totalPrice, input.healthNotes, input.table, input.signatureImage);
+}
+
+async function downloadDeclarationPdf(withSignature) {
+  const input = readDeclarationPdfInput(withSignature);
+  if (!input) return;
   try {
-    showSimpleToast('📄 Generowanie PDF...', 'info');
-    
-    await createPDFDocument(
-      childName,
-      childClass,
-      monthYear,
-      firstCoursePrice,
-      secondCoursePrice,
-      totalPrice,
-      healthNotes,
-      declarationTable,
-      null
-    );
-    
-    showSimpleToast('✅ PDF wygenerowany i pobrany!', 'success');
-    recordDeclarationSend('pdf');
-    
+    showSimpleToast(withSignature ? '📄 Generowanie PDF z podpisem...' : '📄 Generowanie PDF...', 'info');
+    const pdf = await buildDeclarationPdf(input);
+    pdf.doc.save(pdf.fileName);
+    showSimpleToast(withSignature ? '✅ PDF z podpisem wygenerowany i pobrany!' : '✅ PDF wygenerowany i pobrany!', 'success');
+    recordDeclarationSend(withSignature ? 'pdf-podpis' : 'pdf');
   } catch (error) {
     console.error('Błąd generowania PDF:', error);
     showSimpleToast('❌ Błąd podczas generowania PDF', 'error');
   }
 }
 
-async function generatePDFWithSignature() {
-  flushDeclarationRefresh(); // tabela zgodna z ostatnimi zmianami
-  if (!signatureCanvas || !signatureCtx) {
-    alert('⚠️ Błąd: Canvas podpisu nie został zainicjalizowany!');
-    return;
-  }
-  
-  const imageData = signatureCanvas.toDataURL('image/png');
-  const canvasData = signatureCtx.getImageData(0, 0, signatureCanvas.width, signatureCanvas.height);
-  const isCanvasBlank = !canvasData.data.some(channel => channel !== 0);
-  
-  if (isCanvasBlank) {
-    alert('⚠️ Proszę najpierw złożyć podpis!');
-    return;
-  }
-  
-  const childName = document.getElementById('childNamePDF').value.trim() || '';
-  const childClass = document.getElementById('childClassPDF').value.trim() || '';
-  const healthNotes = document.getElementById('healthNotesPDF').value.trim() || 'brak';
-  const monthYear = getMonthYear();
-  const firstCoursePrice = document.getElementById('firstCoursePrice').value;
-  const secondCoursePrice = document.getElementById('secondCoursePrice').value;
-  const totalPrice = getComboPriceValue(firstCoursePrice, secondCoursePrice);
-    // const totalPrice = 21.00; // Stała wartość 21.00 zł
+function generatePDFWithoutSignature() {
+  return downloadDeclarationPdf(false);
+}
 
-  const declarationTable = document.querySelector('#declarationTableContainer table');
-  
-  if (!declarationTable) {
-    alert('❌ Błąd: Nie znaleziono tabeli z deklaracją!');
-    return;
-  }
-  
+function generatePDFWithSignature() {
+  return downloadDeclarationPdf(true);
+}
+
+// -------------------------------------------------------
+// Deklaracja w PDF jako załącznik e-maila
+// -------------------------------------------------------
+// Telefon: systemowe „Udostępnij” dołącza PDF do nowej wiadomości razem z tematem
+// i treścią (np. w Gmailu). Adresu odbiorcy nie da się tak przekazać, więc trafia
+// do schowka. Komputer: PDF się pobiera, a Gmail otwiera się z adresem, tematem
+// i treścią; wystarczy przeciągnąć do niego plik.
+
+function getDeclarationRecipient() {
+  return (document.getElementById('emailTo')?.value || '').trim() || SCHOOL_EMAIL;
+}
+
+function declarationPdfMail(input) {
+  const who = [input.childName, input.childClass ? `klasa ${input.childClass}` : ''].filter(Boolean).join(', ');
+  return {
+    subject: `Deklaracja obiadowa - ${input.childName || 'Dziecko'} - ${input.monthYear}`,
+    body: `Dzień dobry,\n\nw załączniku przesyłam deklarację obiadową na ${String(input.monthYear || '').toLowerCase()}` +
+      `${who ? ` (${who})` : ''}.\n\nPozdrawiam`
+  };
+}
+
+// Telefon albo tablet, którego przeglądarka umie udostępnić plik PDF
+function canSharePdfFile() {
+  if (!navigator.share || !navigator.canShare) return false;
+  if (!(window.matchMedia && matchMedia('(pointer: coarse)').matches)) return false;
   try {
-    showSimpleToast('📄 Generowanie PDF z podpisem...', 'info');
-    
-    await createPDFDocument(
-      childName,
-      childClass,
-      monthYear,
-      firstCoursePrice,
-      secondCoursePrice,
-      totalPrice,
-      healthNotes,
-      declarationTable,
-      imageData
-    );
-    
-    showSimpleToast('✅ PDF z podpisem wygenerowany i pobrany!', 'success');
-    recordDeclarationSend('pdf-podpis');
-    
+    return navigator.canShare({ files: [new File(['%PDF-1.4'], 'deklaracja.pdf', { type: 'application/pdf' })] });
+  } catch (error) {
+    return false;
+  }
+}
+
+function copyTextQuietly(text) {
+  try {
+    return navigator.clipboard ? navigator.clipboard.writeText(text).then(() => true, () => false) : Promise.resolve(false);
+  } catch (error) {
+    return Promise.resolve(false);
+  }
+}
+
+function openGmailCompose(to, subject, body) {
+  return window.open('https://mail.google.com/mail/?view=cm&fs=1' +
+    `&to=${encodeURIComponent(to)}&su=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`, '_blank');
+}
+
+// Podpowiedź pod przyciskami „Wyślij PDF e-mailem”
+function updatePdfMailNotes() {
+  const to = getDeclarationRecipient();
+  const text = canSharePdfFile()
+    ? `Otworzy się okno „Udostępnij”: wybierz Gmail. PDF będzie już w załączniku, temat i treść wpiszą się same. Adres ${to} skopiuje się do schowka: wklej go w polu „Do”.`
+    : `PDF się pobierze, a Gmail otworzy się z adresem ${to}, tematem i treścią. Przeciągnij pobrany plik do wiadomości i wyślij.`;
+  document.querySelectorAll('[data-pdf-mail-note]').forEach(note => { note.textContent = text; });
+}
+
+document.getElementById('emailTo')?.addEventListener('input', updatePdfMailNotes);
+
+async function sendDeclarationPdf(withSignature) {
+  // Wywołanie z formularza e-mail: dane dziecka trafiają też do formularza PDF
+  if (!document.getElementById('emailFormSection').classList.contains('d-none')) syncFormData('email');
+  const input = readDeclarationPdfInput(withSignature);
+  if (!input) return;
+  const to = getDeclarationRecipient();
+  const { subject, body } = declarationPdfMail(input);
+  const method = withSignature ? 'pdf-podpis-mail' : 'pdf-mail';
+  const share = canSharePdfFile();
+
+  // Schowek i nowa karta od razu po kliknięciu: później przeglądarka mogłaby je zablokować
+  const copied = share ? copyTextQuietly(to) : null;
+  if (!share) openGmailCompose(to, subject, body);
+
+  let pdf;
+  try {
+    showSimpleToast('📄 Przygotowuję PDF...', 'info');
+    pdf = await buildDeclarationPdf(input);
   } catch (error) {
     console.error('Błąd generowania PDF:', error);
     showSimpleToast('❌ Błąd podczas generowania PDF', 'error');
+    return;
   }
+
+  if (!share) {
+    pdf.doc.save(pdf.fileName);
+    recordDeclarationSend(method, to);
+    showSimpleToast('📎 PDF pobrany. W Gmailu przeciągnij plik do wiadomości (albo „Załącz pliki”) i wyślij.', 'success');
+    return;
+  }
+
+  const file = new File([pdf.doc.output('blob')], pdf.fileName, { type: 'application/pdf' });
+  const shareData = { files: [file], title: subject, text: body };
+  showSimpleToast(await copied ? `📋 Adres ${to} jest w schowku: wklej go w polu „Do”` : `Adres odbiorcy: ${to}`, 'success');
+  try {
+    await sharePdfFile(shareData, to, method);
+  } catch (error) {
+    if (error.name === 'AbortError') return; // zamknięte okno „Udostępnij”
+    if (error.name === 'NotAllowedError') {
+      // PDF powstawał za długo i przeglądarka nie pozwala już otworzyć okna: drugie dotknięcie
+      showPdfShareRetry(shareData, to, method);
+      return;
+    }
+    console.error('Udostępnianie PDF:', error);
+    pdf.doc.save(pdf.fileName);
+    openMailtoLink(buildMailtoUrl(to, subject, body));
+    recordDeclarationSend(method, to);
+    showSimpleToast('📎 PDF pobrany. Dołącz go do otwartej wiadomości.', 'info');
+  }
+}
+
+async function sharePdfFile(shareData, to, method) {
+  await navigator.share(shareData);
+  recordDeclarationSend(method, to);
+}
+
+function showPdfShareRetry(shareData, to, method) {
+  document.getElementById('pdfShareRetry')?.remove();
+  const box = document.createElement('div');
+  box.id = 'pdfShareRetry';
+  box.className = 'share-retry';
+  box.setAttribute('role', 'dialog');
+  box.innerHTML = '<p>PDF jest gotowy.</p>' +
+    '<button type="button" class="btn btn-primary" data-share>Wyślij PDF</button>' +
+    '<button type="button" class="btn btn-link-muted" data-close>Anuluj</button>';
+  box.querySelector('[data-close]').addEventListener('click', () => box.remove());
+  box.querySelector('[data-share]').addEventListener('click', async () => {
+    try {
+      await sharePdfFile(shareData, to, method);
+      box.remove();
+    } catch (error) {
+      if (error.name !== 'AbortError') showSimpleToast('❌ Nie udało się otworzyć okna „Udostępnij”', 'error');
+    }
+  });
+  document.body.appendChild(box);
 }
 
 // ============================================
@@ -2995,8 +3174,8 @@ async function createPDFDocument(childName, childClass, monthYear, firstPrice, s
   if (cleanLastName) fileName += `_${cleanLastName}`;
   if (monthYear) fileName += `_${monthYear.replace(/\s+/g, '_')}`;
   fileName += '.pdf';
-  
-  doc.save(fileName);
+
+  return { doc, fileName };
 }
 
 // ============================================
@@ -3153,6 +3332,10 @@ function updateMobileButtonState(column) {
 // CZĘŚĆ 15: ANALYTICS (Privacy-friendly)
 // ============================================
 
+// Klucz bieżącej wizyty (losowy, niezapamiętywany); wysyłany też przy wgrywaniu pliku,
+// żeby statystyki wiedziały, z jakiego urządzenia wgrano jadłospis
+let analyticsVisitKey = '';
+
 (function() {
   const userAgent = navigator.userAgent.toLowerCase();
   const isBot = /bot|crawler|spider|crawling/i.test(userAgent);
@@ -3188,13 +3371,14 @@ function updateMobileButtonState(column) {
     }
   }
 
+  analyticsVisitKey = randomVisitKey();
   const analyticsData = {
     page: window.location.pathname,
     screen: screen.width + 'x' + screen.height,
     lang: navigator.language || navigator.userLanguage || 'unknown',
     tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'unknown',
     device: getDeviceType(),
-    visit: randomVisitKey(),
+    visit: analyticsVisitKey,
     source: detectVisitSource(),
     event: 'open',
     time: 0,
@@ -3280,12 +3464,50 @@ const FRIDGE_DISHES = {
 
 const FRIDGE_WEEKDAYS = ['Poniedziałek', 'Wtorek', 'Środa', 'Czwartek', 'Piątek'];
 const FRIDGE_DETAIL_KEY = 'fridge_calendar_detail';
+const FRIDGE_AMOUNTS_KEY = 'fridge_calendar_amounts';
+const FRIDGE_CHOICES = {
+  fridgeDetail: FRIDGE_DETAIL_KEY,
+  fridgeSize: 'fridge_calendar_size',
+  fridgeOrientation: 'fridge_calendar_orientation'
+};
 
-// Zapamiętany wybór "z nazwami dań / bez nazw"
-document.querySelectorAll('input[name="fridgeDetail"]').forEach(input => {
-  if (input.value === localStorage.getItem(FRIDGE_DETAIL_KEY)) input.checked = true;
-  input.addEventListener('change', () => localStorage.setItem(FRIDGE_DETAIL_KEY, input.value));
+// Zapamiętany wybór: z nazwami dań czy bez, rozmiar kartki, układ, "z kwotami"
+Object.entries(FRIDGE_CHOICES).forEach(([name, key]) => {
+  document.querySelectorAll(`input[name="${name}"]`).forEach(input => {
+    if (input.value === localStorage.getItem(key)) input.checked = true;
+    input.addEventListener('change', () => {
+      localStorage.setItem(key, input.value);
+      updateFridgeFormatNote();
+    });
+  });
 });
+
+function getFridgeFormat() {
+  const value = name => document.querySelector(`input[name="${name}"]:checked`)?.value;
+  return {
+    size: value('fridgeSize') === 'a5' ? 'a5' : 'a4',
+    orientation: value('fridgeOrientation') === 'landscape' ? 'landscape' : 'portrait'
+  };
+}
+
+// Podpowiedź pod przełącznikami: jak wydrukować wybrany format
+function updateFridgeFormatNote() {
+  const note = document.getElementById('fridgeFormatNote');
+  if (!note) return;
+  const { size, orientation } = getFridgeFormat();
+  const texts = [];
+  if (size === 'a5') texts.push('PDF: dwie kopie na jednej kartce A4, przetnij ją na pół. Word: kartka A5.');
+  if (orientation === 'landscape') texts.push('W PDF kalendarz leży bokiem, żeby wydrukował się na całej kartce.');
+  note.textContent = texts.join(' ');
+  note.classList.toggle('d-none', !texts.length);
+}
+updateFridgeFormatNote();
+(function rememberFridgeAmounts() {
+  const input = document.getElementById('fridgeAmounts');
+  if (!input) return;
+  input.checked = localStorage.getItem(FRIDGE_AMOUNTS_KEY) === '1';
+  input.addEventListener('change', () => localStorage.setItem(FRIDGE_AMOUNTS_KEY, input.checked ? '1' : '0'));
+})();
 
 async function downloadFridgeCalendar(format) {
   countUsage('lodowka_' + format);
@@ -3295,6 +3517,11 @@ async function downloadFridgeCalendar(format) {
     return;
   }
   cal.withNames = document.querySelector('input[name="fridgeDetail"]:checked')?.value === 'names';
+  cal.withAmounts = !!document.getElementById('fridgeAmounts')?.checked;
+  Object.assign(cal, getFridgeFormat());
+  if (cal.withAmounts) countUsage('lodowka_kwoty');
+  if (format !== 'txt' && cal.size === 'a5') countUsage('lodowka_a5');
+  if (format !== 'txt' && cal.orientation === 'landscape') countUsage('lodowka_poziomo');
 
   try {
     const fileName = getFridgeCalendarFileName(cal, format);
@@ -3326,6 +3553,8 @@ function collectFridgeCalendar() {
   const year = parseInt(monthYear.split(' ').pop(), 10);
   const weeks = [];
   const counts = { full: 0, main: 0, soup: 0, nothing: 0, none: 0 };
+  const prices = getMealPrices();
+  let total = 0;
   let week = null;
   let lastWeekday = 0;
 
@@ -3346,6 +3575,9 @@ function collectFridgeCalendar() {
     else if (mainChecked) status = 'main';
     else if (soupChecked) status = 'soup';
     counts[status]++;
+    // Cena dnia jak w podsumowaniu: zestaw, sama zupa albo samo drugie danie
+    const price = status === 'full' ? prices.combo : status === 'soup' ? prices.first : status === 'main' ? prices.second : 0;
+    total += price;
 
     if (!week || weekday <= lastWeekday) {
       week = [null, null, null, null, null];
@@ -3358,7 +3590,8 @@ function collectFridgeCalendar() {
       dateKey,
       status,
       soup: soupChecked ? row.cells[3].textContent.trim() : '',
-      main: mainChecked ? row.cells[5].textContent.trim() : ''
+      main: mainChecked ? row.cells[5].textContent.trim() : '',
+      price
     };
   });
 
@@ -3366,7 +3599,29 @@ function collectFridgeCalendar() {
 
   const childName = (document.getElementById('childName')?.value || document.getElementById('childNamePDF')?.value || '').trim();
   const childClass = (document.getElementById('childClass')?.value || document.getElementById('childClassPDF')?.value || '').trim();
-  return { monthYear, childName, childClass, weeks, counts, withNames: false };
+  const period = getMenuPeriod();
+  return {
+    monthYear, childName, childClass, weeks, counts, withNames: false, withAmounts: false,
+    total: Math.round(total * 100) / 100,
+    monthName: period ? DECLARATION_MONTHS[period.month].toLowerCase() : '',
+    payDay: period ? getPaymentDay(period) : null,
+    absenceEmail: (document.getElementById('emailTo')?.value || '').trim() || SCHOOL_EMAIL
+  };
+}
+
+// "czwartku 10.12" (po „do”)
+const WEEKDAY_GENITIVE = ['niedzieli', 'poniedziałku', 'wtorku', 'środy', 'czwartku', 'piątku', 'soboty'];
+
+function formatFridgePayDay(date) {
+  return `${WEEKDAY_GENITIVE[date.getDay()]} ${formatDayMonth(date)}`;
+}
+
+// Zasady z deklaracji: zgłoszona nieobecność jest odliczana od wpłaty w następnym miesiącu
+function getFridgeAmountNotes(cal) {
+  return [
+    'Cena przy dniu to koszt obiadu w tym dniu. Za zgłoszoną nieobecność ta kwota jest odliczana przy wpłacie w następnym miesiącu.',
+    `Nieobecność zgłoś mailem najpóźniej do godz. 8:00 następnego dnia: ${cal.absenceEmail}`
+  ];
 }
 
 // Dania zamówione danego dnia: [['soup', nazwa], ['main', nazwa]]
@@ -3399,6 +3654,8 @@ function getFridgeCalendarFileName(cal, extension) {
   if (nameParts.length) parts.push(clean(nameParts[0]));
   if (nameParts.length > 1) parts.push(clean(nameParts.slice(1).join('')).toUpperCase());
   parts.push(cal.monthYear.replace(/\s+/g, '_'));
+  if (extension !== 'txt' && cal.size === 'a5') parts.push('A5');
+  if (extension !== 'txt' && cal.orientation === 'landscape') parts.push('poziomo');
   return parts.filter(Boolean).join('_') + '.' + extension;
 }
 
@@ -3424,7 +3681,9 @@ function buildFridgeCalendarText(cal) {
     lines.push('', `TYDZIEŃ ${index + 1} (${days[0].dateKey} do ${days[days.length - 1].dateKey})`);
     days.forEach(day => {
       const weekday = getDayOfWeekPL(day.date.getDay(), true).padEnd(3);
-      lines.push(`  ${weekday} ${day.dateKey}  ${FRIDGE_STATUSES[day.status].label}`);
+      const label = FRIDGE_STATUSES[day.status].label;
+      const price = cal.withAmounts && day.price > 0 ? label.padEnd(25) + formatMoney(day.price) : label;
+      lines.push(`  ${weekday} ${day.dateKey}  ${price}`);
       if (cal.withNames) {
         getFridgeDayDishes(day).forEach(([key, name]) => {
           if (name) lines.push(`${indent}${FRIDGE_DISHES[key].label.toLowerCase()}: ${name}`);
@@ -3437,28 +3696,98 @@ function buildFridgeCalendarText(cal) {
   Object.entries(FRIDGE_STATUSES).forEach(([key, s]) => {
     if (cal.counts[key]) lines.push(`  ${s.label.padEnd(25)}${formatDaysCount(cal.counts[key])}`);
   });
+  if (cal.withAmounts) {
+    lines.push('', `DO ZAPŁATY: ${formatMoney(cal.total)}` +
+      (cal.payDay ? ` (wpłata gotówką w sekretariacie do ${formatFridgePayDay(cal.payDay)})` : ''));
+    getFridgeAmountNotes(cal).forEach(note => lines.push(note));
+  }
 
   return lines.join('\r\n') + '\r\n';
 }
 
 // DOCX to archiwum ZIP z kilkoma plikami XML. Składamy je ręcznie,
 // żeby nie dociągać kolejnej biblioteki z CDN. Dni to kolorowe kafelki:
-// komórki tabeli z odstępem między nimi (tblCellSpacing).
+// komórki tabeli z odstępem między nimi (tblCellSpacing). Word sam drukuje
+// stronę poziomą i A5, więc kartka ma po prostu wybrany rozmiar i układ.
 function buildFridgeCalendarDocx(cal) {
   const W_NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
   const REL_NS = 'http://schemas.openxmlformats.org/package/2006/relationships';
   const OFFICE_REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
   const XML_HEADER = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
-  const COL_W = 3100; // 5 kolumn na szerokość A4 w poziomie, w twipach
   const INK = '17211B';
   const MUTED = '6B7A72';
+
+  // Wymiary w twipach (1/1440 cala): A4 11906 x 16838, A5 8391 x 11906
+  const landscape = cal.orientation === 'landscape';
+  const small = cal.size === 'a5';
+  const SHEET = small ? { w: 8391, h: 11906 } : { w: 11906, h: 16838 };
+  const PAGE_W = landscape ? SHEET.h : SHEET.w;
+  const PAGE_H = landscape ? SHEET.w : SHEET.h;
+  const MARGIN = small ? 454 : 567;
+  const COL_W = Math.floor((PAGE_W - 2 * MARGIN) / 5);
+  const SPACING = 45;
+  const CELL_MAR = small ? { top: 70, bottom: 50, left: 110, right: 90 } : { top: 100, bottom: 80, left: 140, right: 120 };
+  const textW = PAGE_W - 2 * MARGIN;
+  const cellTextW = COL_W - CELL_MAR.left - CELL_MAR.right;
+  const dishLabel = key => small ? FRIDGE_DISH_SHORT[key] : FRIDGE_DISHES[key].label;
+
+  // Wysokość tekstu szacujemy z liczby znaków (Calibri: średnio ok. pół wysokości
+  // czcionki na znak), a potem dobieramy wielkość napisów i wysokość wierszy tak,
+  // żeby cały miesiąc zmieścił się na jednej stronie
+  const lineTw = hp => Math.ceil(hp * 12.2);
+  const linesOf = (text, hp, width) => Math.max(1, Math.ceil(String(text).length * hp * 5.2 / width));
+  const subtitle = getFridgeCalendarSubtitle(cal);
+  const payText = cal.payDay ? `   wpłata gotówką w sekretariacie do ${formatFridgePayDay(cal.payDay)}` : '';
+  const amountsText = `Do zapłaty za ${cal.monthName}: ${formatMoney(cal.total)}${payText}`;
+  const legendText = Object.entries(FRIDGE_STATUSES).filter(([key]) => cal.counts[key])
+    .map(([key, s]) => ` ${s.label}  ${formatDaysCount(cal.counts[key])}      `).join('');
+  const notes = cal.withAmounts ? getFridgeAmountNotes(cal) : [];
+  const days = cal.weeks.flat().filter(Boolean);
+
+  const planLayout = scale => {
+    const sz = hp => Math.max(11, Math.round(hp * scale));
+    let fixed = lineTw(sz(17)) + lineTw(sz(50)) + (subtitle || cal.withAmounts ? 0 : 160);
+    if (subtitle) fixed += lineTw(sz(23)) + (cal.withAmounts ? 60 : 160);
+    if (cal.withAmounts) fixed += linesOf(amountsText, sz(21), textW) * lineTw(sz(26)) + 160;
+    fixed += lineTw(sz(16)) + CELL_MAR.top + CELL_MAR.bottom + 2 * SPACING; // wiersz z dniami tygodnia
+    fixed += 140 + linesOf(legendText, sz(17), textW) * lineTw(sz(17));
+    notes.forEach((note, i) => { fixed += (i ? 0 : 120) + linesOf(note, sz(16), textW) * lineTw(sz(16)); });
+    // Word dolicza do wysokości wiersza marginesy komórek i odstępy między nimi
+    const rowExtra = CELL_MAR.top + CELL_MAR.bottom + 2 * SPACING;
+    const rowHeight = Math.min(Math.round(2500 * scale), Math.floor((PAGE_H - 2 * MARGIN - fixed * 1.08 - 500) / cal.weeks.length) - rowExtra);
+
+    const numberTw = lineTw(sz(cal.withNames ? 30 : 34)) + 40;
+    const dishesTw = list => list.reduce((sum, [key, name]) => sum + (cal.withNames
+      ? linesOf(`● ${dishLabel(key)}: ${name || ''}`, sz(15), cellTextW) * lineTw(sz(15)) + 30
+      : lineTw(sz(21)) + 20), 0);
+    const dishes = {};
+    let fits = rowHeight > 0;
+    days.forEach(day => {
+      let list = getFridgeDayDishes(day);
+      let height = numberTw + (list.length ? dishesTw(list) : linesOf(FRIDGE_STATUSES[day.status].label, sz(19), cellTextW) * lineTw(sz(19)));
+      // Nazwy bez dodatków (część przed przecinkiem), gdy pełne się nie mieszczą
+      const short = cal.withNames && height > rowHeight ? shortenFridgeDishes(list) : null;
+      if (short) {
+        list = short;
+        height = numberTw + dishesTw(list);
+      }
+      dishes[day.dateKey] = list;
+      if (height > rowHeight) fits = false;
+    });
+    return { sz, rowHeight, dishes, fits };
+  };
+  let layout = null;
+  for (let scale = small ? 0.85 : 1; scale >= 0.6 && !(layout && layout.fits); scale = Math.round((scale - 0.05) * 100) / 100) {
+    layout = planLayout(scale);
+  }
+  const { sz } = layout;
 
   const esc = text => String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   const run = (text, { bold = false, italic = false, caps = false, size = 20, color = INK, spacing = 0, fill = '' } = {}) =>
     '<w:r><w:rPr>' +
     (bold ? '<w:b/>' : '') + (italic ? '<w:i/>' : '') + (caps ? '<w:caps/>' : '') +
     `<w:color w:val="${color}"/>` + (spacing ? `<w:spacing w:val="${spacing}"/>` : '') +
-    `<w:sz w:val="${size}"/>` +
+    `<w:sz w:val="${sz(size)}"/>` +
     (fill ? `<w:shd w:val="clear" w:color="auto" w:fill="${fill}"/>` : '') +
     `</w:rPr><w:t xml:space="preserve">${esc(text)}</w:t></w:r>`;
   const para = (runs, { align = '', before = 0, after = 0 } = {}) =>
@@ -3474,8 +3803,9 @@ function buildFridgeCalendarDocx(cal) {
   const dayCell = day => {
     if (!day) return cell('');
     const s = FRIDGE_STATUSES[day.status];
-    const dishes = getFridgeDayDishes(day);
-    let content = para(run(String(day.date.getDate()), { bold: true, size: cal.withNames ? 30 : 34, color: dishes.length ? INK : '8A9790' }), { after: 40 });
+    const dishes = layout.dishes[day.dateKey] || getFridgeDayDishes(day);
+    const price = cal.withAmounts && day.price > 0 ? run(`   ${formatMoney(day.price)}`, { bold: true, size: 16, color: '3D4A43' }) : '';
+    let content = para(run(String(day.date.getDate()), { bold: true, size: cal.withNames ? 30 : 34, color: dishes.length ? INK : '8A9790' }) + price, { after: 40 });
 
     if (!dishes.length) {
       const nothing = day.status === 'nothing';
@@ -3488,7 +3818,7 @@ function buildFridgeCalendarDocx(cal) {
       if (cal.withNames) {
         content += para(
           run('● ', { size: 15, color: dish.color }) +
-          run(`${dish.label}: `, { bold: true, size: 15 }) +
+          run(`${dishLabel(key)}: `, { bold: true, size: 15 }) +
           run(name || '', { size: 15, color: '3D4A43' }), { after: 30 });
       } else {
         content += para(run('● ', { size: 20, color: dish.color }) + run(dish.label, { bold: true, size: 21 }), { after: 20 });
@@ -3500,24 +3830,20 @@ function buildFridgeCalendarDocx(cal) {
   const headerRow = '<w:tr><w:trPr><w:tblHeader/></w:trPr>' +
     FRIDGE_WEEKDAYS.map(name => cell(para(run(name, { bold: true, caps: true, size: 16, color: MUTED, spacing: 10 }), { align: 'center' }))).join('') +
     '</w:tr>';
-  // Wysokość wiersza dobrana tak, żeby cały miesiąc zmieścił się na jednej stronie
-  // (Word dolicza do tego odstępy i marginesy komórek)
-  const rowHeight = Math.min(1800, Math.floor(6900 / cal.weeks.length));
   const weekRows = cal.weeks.map(week =>
-    `<w:tr><w:trPr><w:cantSplit/><w:trHeight w:val="${rowHeight}" w:hRule="atLeast"/></w:trPr>${week.map(dayCell).join('')}</w:tr>`
+    `<w:tr><w:trPr><w:cantSplit/><w:trHeight w:val="${layout.rowHeight}" w:hRule="atLeast"/></w:trPr>${week.map(dayCell).join('')}</w:tr>`
   ).join('');
 
   const noBorder = side => `<w:${side} w:val="nil"/>`;
   const table = '<w:tbl><w:tblPr>' +
     `<w:tblW w:w="${COL_W * 5}" w:type="dxa"/>` +
-    '<w:tblCellSpacing w:w="45" w:type="dxa"/>' +
+    `<w:tblCellSpacing w:w="${SPACING}" w:type="dxa"/>` +
     `<w:tblBorders>${['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].map(noBorder).join('')}</w:tblBorders>` +
     '<w:tblLayout w:type="fixed"/>' +
-    '<w:tblCellMar><w:top w:w="100" w:type="dxa"/><w:left w:w="140" w:type="dxa"/>' +
-    '<w:bottom w:w="80" w:type="dxa"/><w:right w:w="120" w:type="dxa"/></w:tblCellMar>' +
+    `<w:tblCellMar><w:top w:w="${CELL_MAR.top}" w:type="dxa"/><w:left w:w="${CELL_MAR.left}" w:type="dxa"/>` +
+    `<w:bottom w:w="${CELL_MAR.bottom}" w:type="dxa"/><w:right w:w="${CELL_MAR.right}" w:type="dxa"/></w:tblCellMar>` +
     `</w:tblPr><w:tblGrid>${`<w:gridCol w:w="${COL_W}"/>`.repeat(5)}</w:tblGrid>${headerRow}${weekRows}</w:tbl>`;
 
-  const subtitle = getFridgeCalendarSubtitle(cal);
   const legend = para(Object.entries(FRIDGE_STATUSES)
     .filter(([key]) => cal.counts[key])
     .map(([key, s]) =>
@@ -3525,15 +3851,21 @@ function buildFridgeCalendarDocx(cal) {
       run(` ${formatDaysCount(cal.counts[key])}      `, { size: 17, color: MUTED }))
     .join(''), { before: 100 });
 
+  const amounts = cal.withAmounts
+    ? para(run(`Do zapłaty za ${cal.monthName}: `, { size: 22 }) + run(formatMoney(cal.total), { bold: true, size: 26, color: '1F9D63' }) +
+      (payText ? run(payText, { size: 19, color: MUTED }) : ''), { after: 160 })
+    : '';
+  const notesXml = notes.map((note, i) => para(run(note, { size: 16, color: MUTED }), { before: i ? 0 : 120 })).join('');
+
   const body =
     para(run('Kalendarz obiadów', { bold: true, caps: true, size: 17, color: '1F9D63', spacing: 30 })) +
-    para(run(formatFridgeMonthTitle(cal.monthYear), { bold: true, size: 50 }), { after: subtitle ? 0 : 160 }) +
-    (subtitle ? para(run(subtitle, { size: 23, color: MUTED }), { after: 160 }) : '') +
-    table + legend;
+    para(run(formatFridgeMonthTitle(cal.monthYear), { bold: true, size: 50 }), { after: subtitle || amounts ? 0 : 160 }) +
+    (subtitle ? para(run(subtitle, { size: 23, color: MUTED }), { after: amounts ? 60 : 160 }) : '') +
+    amounts + table + legend + notesXml;
 
   const documentXml = `${XML_HEADER}<w:document ${W_NS}><w:body>${body}` +
-    '<w:sectPr><w:pgSz w:w="16838" w:h="11906" w:orient="landscape"/>' +
-    '<w:pgMar w:top="567" w:right="567" w:bottom="567" w:left="567" w:header="0" w:footer="0" w:gutter="0"/>' +
+    `<w:sectPr><w:pgSz w:w="${PAGE_W}" w:h="${PAGE_H}"${landscape ? ' w:orient="landscape"' : ''}/>` +
+    `<w:pgMar w:top="${MARGIN}" w:right="${MARGIN}" w:bottom="${MARGIN}" w:left="${MARGIN}" w:header="0" w:footer="0" w:gutter="0"/>` +
     '</w:sectPr></w:body></w:document>';
 
   const stylesXml = `${XML_HEADER}<w:styles ${W_NS}><w:docDefaults>` +
@@ -3668,95 +4000,361 @@ async function registerCalendarFonts(doc) {
   }
 }
 
+// Kartka PDF ma zawsze wymiary pionowej A4, bo tak drukują telefony i domowe drukarki:
+// stronę poziomą zmniejszały i stawiały na środku kartki. Kalendarz poziomy leży więc
+// na kartce bokiem, a A5 to dwie kopie na połówkach A4 (do przecięcia). Sam kalendarz
+// rysujemy zawsze w wymiarach A4 (210x297 albo 297x210 mm). A5 to ten sam rysunek
+// zmniejszony o 1/√2, z trochę większymi drobnymi napisami.
+const FRIDGE_SHEET = { w: 210, h: 297 };
+const FRIDGE_INK = '17211B';
+const FRIDGE_MUTED = '6B7A72';
+
+function fridgeRgb(hex) {
+  return [0, 2, 4].map(i => parseInt(hex.substr(i, 2), 16));
+}
+
+function getFridgeCardSetup(cal) {
+  const landscape = cal.orientation === 'landscape';
+  const small = cal.size === 'a5';
+  return {
+    card: { w: landscape ? 297 : 210, h: landscape ? 210 : 297 },
+    landscape,
+    // Obrócone na kartce: A4 pozioma i A5 pionowa (połówka A4 leży poziomo)
+    rotated: small ? !landscape : landscape,
+    scale: small ? Math.SQRT1_2 : 1,
+    textScale: small ? 1.12 : 1,
+    // Nazwy dań w punktach na wydruku: największa, najmniejsza wspólna dla całej kartki, najmniejsza
+    names: small ? { max: 7.5, common: 6.5, min: 6 } : { max: 9, common: 7.5, min: 6.5 },
+    tops: small ? [0, FRIDGE_SHEET.h / 2] : [0]
+  };
+}
+
+// Punkt kalendarza (x, y w mm od lewego górnego rogu) na kartce A4:
+// X = A*x + C*y + E, Y = B*x + D*y + F. Obrócony kalendarz leży tak,
+// że jego góra jest przy lewym brzegu kartki.
+function getFridgeTransform(setup, top) {
+  const s = setup.scale;
+  return setup.rotated
+    ? { A: 0, B: -s, C: s, D: 0, E: 0, F: top + s * setup.card.w }
+    : { A: s, B: 0, C: 0, D: s, E: 0, F: top };
+}
+
+function fridgeToSheet(t, x, y) {
+  return [t.A * x + t.C * y + t.E, t.B * x + t.D * y + t.F];
+}
+
+// To samo przekształcenie w jednostkach PDF (jsPDF liczy punkty od dołu strony)
+function getFridgePdfMatrix(doc, t) {
+  const k = doc.internal.scaleFactor;
+  const H = FRIDGE_SHEET.h;
+  return new doc.Matrix(t.A, -t.B, -t.C, t.D, k * (t.C * H + t.E), k * (H * (1 - t.D) - t.F));
+}
+
 async function buildFridgeCalendarPdf(cal) {
   await loadScriptOnce(LAZY_SCRIPTS.jspdf);
   const { jsPDF } = window.jspdf;
-  const doc = new jsPDF({ orientation: 'l', unit: 'mm', format: 'a4', compress: true });
+  const doc = new jsPDF({ orientation: 'p', unit: 'mm', format: 'a4', compress: true });
   const font = await registerCalendarFonts(doc);
+  const setup = getFridgeCardSetup(cal);
 
-  const rgb = hex => [0, 2, 4].map(i => parseInt(hex.substr(i, 2), 16));
-  const PAGE_W = 297;
-  const PAGE_H = 210;
-  const M = 12;
-  const GAP = 2.5;
-  const colW = (PAGE_W - 2 * M - 4 * GAP) / 5;
-
-  // Nagłówek: miesiąc po lewej, dziecko po prawej
-  doc.setFont(...font.bold);
-  doc.setFontSize(9);
-  doc.setTextColor(...rgb('1F9D63'));
-  doc.text('KALENDARZ OBIADÓW', M, 15, { charSpace: 0.5 });
-  doc.setFont(...font.heavy);
-  doc.setFontSize(26);
-  doc.setTextColor(...rgb('17211B'));
-  doc.text(formatFridgeMonthTitle(cal.monthYear), M, 26);
-  if (cal.childName) {
-    doc.setFont(...font.bold);
-    doc.setFontSize(14);
-    doc.text(cal.childName, PAGE_W - M, 19, { align: 'right' });
-  }
-  if (cal.childClass) {
-    doc.setFont(...font.regular);
-    doc.setFontSize(10.5);
-    doc.setTextColor(...rgb('6B7A72'));
-    doc.text(`klasa ${cal.childClass}`, PAGE_W - M, cal.childName ? 25.5 : 19, { align: 'right' });
-  }
-
-  // Nazwy dni tygodnia
-  doc.setFont(...font.bold);
-  doc.setFontSize(8.5);
-  doc.setTextColor(...rgb('6B7A72'));
-  FRIDGE_WEEKDAYS.forEach((name, i) => {
-    doc.text(name.toUpperCase(), M + (colW + GAP) * i + colW / 2, 35, { align: 'center' });
+  const cards = setup.tops.map(top => {
+    const transform = getFridgeTransform(setup, top);
+    doc.saveGraphicsState();
+    doc.setCurrentTransformationMatrix(getFridgePdfMatrix(doc, transform));
+    const card = drawFridgeCard(doc, font, cal, setup);
+    doc.restoreGraphicsState();
+    return { transform, ...card };
   });
+  if (cards.length > 1) drawFridgeCutLine(doc, font);
 
-  // Kafelki dni: jeden wiersz na tydzień
-  const gridTop = 38;
-  const legendH = 12;
-  const rows = cal.weeks.length;
-  const cellH = Math.min(36, (PAGE_H - M - legendH - gridTop - GAP * (rows - 1)) / rows);
-  cal.weeks.forEach((week, w) => {
-    week.forEach((day, d) => {
-      if (day) drawFridgePdfDay(doc, font, rgb, day, M + (colW + GAP) * d, gridTop + (cellH + GAP) * w, colW, cellH, cal.withNames);
-    });
-  });
-
-  // Legenda z liczbą dni (zawija się, gdyby nie zmieściła się w jednej linii)
-  let legendX = M;
-  let legendY = gridTop + rows * (cellH + GAP) + 5;
-  doc.setFontSize(9.5);
-  Object.entries(FRIDGE_STATUSES).forEach(([key, s]) => {
-    if (!cal.counts[key]) return;
-    const label = `${s.label}: `;
-    const count = formatDaysCount(cal.counts[key]);
-    doc.setFont(...font.regular);
-    const labelW = doc.getTextWidth(label);
-    doc.setFont(...font.bold);
-    const itemW = 7 + labelW + doc.getTextWidth(count);
-    if (legendX + itemW > PAGE_W - M) {
-      legendX = M;
-      legendY += 6;
-    }
-    doc.setFillColor(...rgb(s.fill));
-    doc.setDrawColor(...rgb('C2CCBF'));
-    doc.setLineWidth(0.3);
-    if (key === 'nothing') doc.setLineDashPattern([0.8, 0.6], 0);
-    doc.roundedRect(legendX, legendY - 3.6, 4.6, 4.6, 1.2, 1.2, key === 'nothing' || key === 'none' ? 'FD' : 'F');
-    doc.setLineDashPattern([], 0);
-    doc.setFont(...font.regular);
-    doc.setTextColor(...rgb('17211B'));
-    doc.text(label, legendX + 7, legendY);
-    doc.setFont(...font.bold);
-    doc.text(count, legendX + 7 + labelW, legendY);
-    legendX += itemW + 8;
-  });
-
+  doc.fridgeLayout = { setup, cards }; // położenie kafelków (dla testów)
   return doc;
 }
 
-function drawFridgePdfDay(doc, font, rgb, day, x, y, w, h, withNames) {
+// Przerywana linia między dwiema kopiami A5
+function drawFridgeCutLine(doc, font) {
+  const y = FRIDGE_SHEET.h / 2;
+  doc.setDrawColor(...fridgeRgb('B5BFB8'));
+  doc.setLineWidth(0.25);
+  doc.setLineDashPattern([2, 1.5], 0);
+  doc.line(4, y, FRIDGE_SHEET.w - 4, y);
+  doc.setLineDashPattern([], 0);
+  doc.setFont(...font.regular);
+  doc.setFontSize(6);
+  doc.setTextColor(...fridgeRgb('8A9790'));
+  doc.text('przetnij tutaj', FRIDGE_SHEET.w / 2, y - 1.2, { align: 'center' });
+}
+
+// Największa czcionka (od size w dół), przy której tekst ma najwyżej maxW mm
+// szerokości. Krój musi być już ustawiony.
+function fitFridgeTextSize(doc, text, maxW, size) {
+  doc.setFontSize(size);
+  const width = doc.getTextWidth(text);
+  return width > maxW ? Math.floor(size * maxW / width * 10) / 10 : size;
+}
+
+// Jeden kalendarz w wymiarach A4 (setup.card). Zwraca położenie kafelków i dół treści.
+function drawFridgeCard(doc, font, cal, setup) {
+  const rgb = fridgeRgb;
+  const { w: W, h: H } = setup.card;
+  const ts = setup.textScale;
+  const wide = setup.landscape;
+  const M = wide ? 10 : 12;
+  const GAP = wide ? 2.2 : 2.5;
+  const colW = (W - 2 * M - 4 * GAP) / 5;
+  const pos = wide
+    ? { eyebrow: 13, title: 23, titleSize: 24, name: 15.5, cls: 21.5, first: 31, lineGap: 8 }
+    : { eyebrow: 15, title: 26, titleSize: 26, name: 19, cls: 25.5, first: 35, lineGap: 9 };
+
+  // Nagłówek: miesiąc po lewej, dziecko po prawej
+  doc.setFont(...font.bold);
+  doc.setFontSize(9 * ts);
+  doc.setTextColor(...rgb('1F9D63'));
+  doc.text('KALENDARZ OBIADÓW', M, pos.eyebrow, { charSpace: 0.5 });
+  const title = formatFridgeMonthTitle(cal.monthYear);
+  doc.setFont(...font.heavy);
+  doc.setFontSize(pos.titleSize);
+  doc.setTextColor(...rgb(FRIDGE_INK));
+  doc.text(title, M, pos.title);
+  const sideW = W - 2 * M - doc.getTextWidth(title) - 8;
+  if (cal.childName) {
+    doc.setFont(...font.bold);
+    doc.setFontSize(fitFridgeTextSize(doc, cal.childName, sideW, 14));
+    doc.text(cal.childName, W - M, pos.name, { align: 'right' });
+  }
+  if (cal.childClass) {
+    const text = `klasa ${cal.childClass}`;
+    doc.setFont(...font.regular);
+    doc.setFontSize(fitFridgeTextSize(doc, text, sideW, 10.5 * ts));
+    doc.setTextColor(...rgb(FRIDGE_MUTED));
+    doc.text(text, W - M, cal.childName ? pos.cls : pos.name, { align: 'right' });
+  }
+
+  // Kwota do zapłaty za cały miesiąc i termin wpłaty (termin w drugiej linii, gdy się nie mieści)
+  let y = pos.first;
+  if (cal.withAmounts) {
+    let x = M;
+    [[`Do zapłaty za ${cal.monthName}: `, font.regular, 11, FRIDGE_INK],
+      [formatMoney(cal.total), font.heavy, 13, '1F9D63']].forEach(([text, style, size, color]) => {
+      doc.setFont(...style);
+      doc.setFontSize(size);
+      doc.setTextColor(...rgb(color));
+      doc.text(text, x, y);
+      x += doc.getTextWidth(text);
+    });
+    if (cal.payDay) {
+      const pay = `wpłata gotówką w sekretariacie do ${formatFridgePayDay(cal.payDay)}`;
+      doc.setFont(...font.regular);
+      doc.setFontSize(10);
+      doc.setTextColor(...rgb(FRIDGE_MUTED));
+      if (x + 4 + doc.getTextWidth(pay) <= W - M) {
+        doc.text(pay, x + 4, y);
+      } else {
+        y += 5;
+        doc.text(pay, M, y);
+      }
+    }
+    y += pos.lineGap;
+  }
+
+  // Nazwy dni tygodnia (mniejsze, gdyby nie zmieściły się nad wąskim kafelkiem)
+  doc.setFont(...font.bold);
+  const labelSize = Math.min(...FRIDGE_WEEKDAYS.map(name => fitFridgeTextSize(doc, name.toUpperCase(), colW - 1, 8.5 * ts)));
+  doc.setFontSize(labelSize);
+  doc.setTextColor(...rgb(FRIDGE_MUTED));
+  FRIDGE_WEEKDAYS.forEach((name, i) => {
+    doc.text(name.toUpperCase(), M + (colW + GAP) * i + colW / 2, y, { align: 'center' });
+  });
+
+  // Legenda i uwagi o zwrocie: najpierw ich wysokość, żeby kafelki ich nie zasłoniły
+  const legend = layoutFridgeLegend(doc, font, cal, W - 2 * M, ts);
+  const legendGap = 6 * ts;
+  const legendLineH = 6 * ts;
+  const noteSize = 8.5 * ts;
+  const noteLineH = noteSize * 0.494; // 8,5 pt -> 4,2 mm
+  const notesGap = 7 * ts;
+  doc.setFont(...font.regular);
+  doc.setFontSize(noteSize);
+  const noteLines = cal.withAmounts
+    ? getFridgeAmountNotes(cal).flatMap(note => doc.splitTextToSize(note, W - 2 * M))
+    : [];
+  const bottomH = legendGap + (legend.lines - 1) * legendLineH +
+    (noteLines.length ? notesGap + (noteLines.length - 1) * noteLineH : 0) + 1.5 * ts;
+
+  // Kafelki dni: jeden wiersz na tydzień, od góry kartki
+  const gridTop = y + 3;
+  const rows = cal.weeks.length;
+  const cellH = Math.min(cal.withNames ? 54 : 46, (H - M - bottomH - gridTop - GAP * (rows - 1)) / rows);
+  const style = {
+    ts,
+    numSize: wide ? 15 : 17,
+    tileTop: wide ? 11 : 12.5, // miejsce na numer dnia i cenę
+    nameMax: setup.names.max / setup.scale,
+    nameMin: setup.names.min / setup.scale
+  };
+  // Nazwy dań jedną wielkością na całej kartce; mniejsza tylko tam, gdzie tekst się nie mieści
+  style.nameFont = style.nameMax;
+  if (cal.withNames) {
+    const sizes = cal.weeks.flat().filter(day => day && getFridgeDayDishes(day).length).map(day => {
+      const fit = fitFridgeNames(doc, font, getFridgeDayDishes(day), colW, cellH - style.tileTop - 1.2, style.nameMax, style.nameMin);
+      return fit.shortened ? style.nameMin : fit.fontSize;
+    });
+    style.nameFont = Math.max(setup.names.common / setup.scale, Math.min(style.nameMax, ...sizes));
+  }
+
+  const tiles = [];
+  cal.weeks.forEach((week, w) => {
+    week.forEach((day, d) => {
+      if (!day) return;
+      const tile = { x: M + (colW + GAP) * d, y: gridTop + (cellH + GAP) * w, w: colW, h: cellH };
+      const info = drawFridgePdfDay(doc, font, day, tile, cal, style);
+      tiles.push({ dateKey: day.dateKey, ...tile, ...info });
+    });
+  });
+  const gridBottom = gridTop + rows * cellH + (rows - 1) * GAP;
+
+  // Legenda z liczbą dni
+  const legendY = gridBottom + legendGap;
+  const box = 4.6 * ts;
+  legend.items.forEach(item => {
+    const x = M + item.x;
+    const itemY = legendY + (item.line - 1) * legendLineH;
+    doc.setFillColor(...rgb(item.status.fill));
+    doc.setDrawColor(...rgb('C2CCBF'));
+    doc.setLineWidth(0.3);
+    if (item.key === 'nothing') doc.setLineDashPattern([0.8, 0.6], 0);
+    doc.roundedRect(x, itemY - 3.6 * ts, box, box, 1.2, 1.2, item.key === 'nothing' || item.key === 'none' ? 'FD' : 'F');
+    doc.setLineDashPattern([], 0);
+    doc.setFontSize(legend.size);
+    doc.setFont(...font.regular);
+    doc.setTextColor(...rgb(FRIDGE_INK));
+    doc.text(item.label, x + 7 * ts, itemY);
+    doc.setFont(...font.bold);
+    doc.text(item.count, x + 7 * ts + item.labelW, itemY);
+  });
+  let bottom = legendY + (legend.lines - 1) * legendLineH;
+
+  // Za zgłoszoną nieobecność szkoła odlicza cenę dnia
+  if (noteLines.length) {
+    doc.setFont(...font.regular);
+    doc.setFontSize(noteSize);
+    doc.setTextColor(...rgb(FRIDGE_MUTED));
+    noteLines.forEach((line, i) => {
+      bottom = legendY + (legend.lines - 1) * legendLineH + notesGap + i * noteLineH;
+      doc.text(line, M, bottom);
+    });
+  }
+
+  return { tiles, gridTop, gridBottom, contentBottom: bottom + 1.5 * ts, margin: M };
+}
+
+// Pozycje elementów legendy; zawija się do kolejnej linii, gdy brakuje miejsca
+function layoutFridgeLegend(doc, font, cal, maxW, ts) {
+  const size = 9.5 * ts;
+  const items = [];
+  let x = 0;
+  let line = 1;
+  Object.entries(FRIDGE_STATUSES).forEach(([key, status]) => {
+    if (!cal.counts[key]) return;
+    const label = `${status.label}: `;
+    const count = formatDaysCount(cal.counts[key]);
+    doc.setFontSize(size);
+    doc.setFont(...font.regular);
+    const labelW = doc.getTextWidth(label);
+    doc.setFont(...font.bold);
+    const itemW = 7 * ts + labelW + doc.getTextWidth(count);
+    if (x > 0 && x + itemW > maxW) {
+      x = 0;
+      line++;
+    }
+    items.push({ key, status, label, count, labelW, x, line });
+    x += itemW + 8 * ts;
+  });
+  return { items, lines: line, size };
+}
+
+// Krótkie etykiety dań w PDF z nazwami: kafelek jest wąski
+const FRIDGE_DISH_SHORT = { soup: 'Zupa', main: 'Drugie' };
+
+// Dania bez dodatków: "Pieczony kurczak, ziemniaki, surówka" -> "Pieczony kurczak",
+// a przy zupie bez powtórzonego słowa: "Zupa: Zupa koperkowa" -> "Zupa: koperkowa".
+// Zwraca null, gdy nie ma czego skrócić.
+function shortenFridgeDishes(dishes) {
+  let changed = false;
+  const list = dishes.map(([key, name]) => {
+    let short = String(name || '').split(',')[0].trim();
+    if (key === 'soup') short = short.replace(/^zupa\s+(?=\S)/i, '');
+    if (short && short !== name) changed = true;
+    return [key, short || name];
+  });
+  return changed ? list : null;
+}
+
+// Gdy tekst nie mieści się nawet po skróceniu: każde danie dostaje co najmniej
+// jedną linię, resztę dostaje to, któremu brakuje najwięcej. Ucięta linia kończy się "...".
+function trimFridgeLines(lines, maxLines) {
+  const groups = [];
+  lines.forEach(line => {
+    if (line.prefix || !groups.length) groups.push([]);
+    groups[groups.length - 1].push(line);
+  });
+  const take = groups.map(() => 0);
+  for (let left = maxLines; left > 0; left--) {
+    let best = -1;
+    groups.forEach((group, i) => {
+      if (take[i] >= group.length) return;
+      if (best < 0 || (take[i] === 0 && take[best] > 0) ||
+        ((take[i] > 0) === (take[best] > 0) && group.length - take[i] > groups[best].length - take[best])) best = i;
+    });
+    if (best < 0) break;
+    take[best]++;
+  }
+  return groups.flatMap((group, i) => {
+    const kept = group.slice(0, take[i]).map(line => ({ ...line }));
+    if (kept.length && kept.length < group.length) {
+      const last = kept[kept.length - 1];
+      const cut = last.text.replace(/\s*\S*$/, '');
+      last.text = (cut.length > last.prefix.length ? cut : last.text) + '...';
+    }
+    return kept;
+  });
+}
+
+// Największa czcionka (od maxFont do minFont), przy której nazwy dań mieszczą się
+// w kafelku. Gdy pełne nazwy nie mieszczą się nawet najmniejszą, próbujemy nazw
+// bez dodatków (część przed pierwszym przecinkiem).
+function fitFridgeNames(doc, font, dishes, w, availableH, maxFont, minFont) {
+  const textW = w - 7.6 - 2.5;
+  doc.setFont(...font.regular);
+  const layout = (list, fontSize) => {
+    doc.setFontSize(fontSize);
+    const lineH = fontSize * 0.3528 * 1.22;
+    const lines = list.flatMap(([key, name]) => {
+      const prefix = FRIDGE_DISH_SHORT[key] + ': ';
+      return doc.splitTextToSize(prefix + (name || ''), textW)
+        .map((text, i) => ({ text, key, prefix: i === 0 ? prefix : '' }));
+    });
+    return { fontSize, lineH, lines, availableH, fits: lines.length * lineH <= availableH };
+  };
+  const variants = [dishes];
+  const short = shortenFridgeDishes(dishes);
+  if (short) variants.push(short);
+  for (let v = 0; v < variants.length; v++) {
+    for (let size = maxFont; size >= minFont - 0.01; size -= 0.5) {
+      const fit = layout(variants[v], size);
+      if (fit.fits) return { ...fit, shortened: v > 0 };
+    }
+  }
+  return { ...layout(variants[variants.length - 1], minFont), shortened: variants.length > 1 };
+}
+
+function drawFridgePdfDay(doc, font, day, tile, cal, style) {
+  const rgb = fridgeRgb;
+  const { x, y, w, h } = tile;
+  const ts = style.ts;
   const s = FRIDGE_STATUSES[day.status];
   const dishes = getFridgeDayDishes(day);
+  const info = { shortened: false, truncated: false };
 
   // Tło kafelka; "nic nie wybrano" ma białe tło z przerywaną ramką
   doc.setFillColor(...rgb(s.fill));
@@ -3771,70 +4369,81 @@ function drawFridgePdfDay(doc, font, rgb, day, x, y, w, h, withNames) {
   }
 
   doc.setFont(...font.heavy);
-  doc.setFontSize(17);
-  doc.setTextColor(...rgb(dishes.length ? '17211B' : '8A9790'));
-  doc.text(String(day.date.getDate()), x + 4, y + 8.5);
+  doc.setFontSize(style.numSize);
+  doc.setTextColor(...rgb(dishes.length ? FRIDGE_INK : '8A9790'));
+  doc.text(String(day.date.getDate()), x + 4, y + style.numSize / 2);
 
+  // Cena dnia (tyle wraca za zgłoszoną nieobecność)
+  if (cal.withAmounts && day.price > 0) {
+    doc.setFont(...font.bold);
+    doc.setFontSize(8.5 * ts);
+    doc.setTextColor(...rgb('3D4A43'));
+    doc.text(formatMoney(day.price), x + w - 2.5, y + style.numSize / 2 - 0.9, { align: 'right' });
+  }
+
+  // Dzień bez obiadu: opis w kilku liniach, mniejszy w niskim kafelku
   if (!dishes.length) {
     const nothing = day.status === 'nothing';
+    const room = h - style.tileTop - 1.2;
+    let size = (nothing ? 10.5 : 9) * ts;
+    let lineH;
+    let lines;
     doc.setFont(...(nothing ? font.bold : font.regular));
-    doc.setFontSize(nothing ? 11 : 9.5);
-    doc.setTextColor(...rgb('6B7A72'));
-    doc.splitTextToSize(s.label, w - 8).forEach((line, i) => doc.text(line, x + 4, y + 16 + i * 4.6));
-    return;
+    for (;;) {
+      doc.setFontSize(size);
+      lineH = size * 0.42;
+      lines = doc.splitTextToSize(s.label, w - 7);
+      if (lines.length * lineH <= room || size <= 6) break;
+      size -= 0.5;
+    }
+    doc.setTextColor(...rgb(FRIDGE_MUTED));
+    lines.forEach((line, i) => doc.text(line, x + 4, y + style.tileTop + lineH * (i + 0.8)));
+    return info;
   }
 
   // Bez nazw: kolorowa kropka i rodzaj dania
-  if (!withNames) {
-    let rowY = y + 16;
-    dishes.forEach(([key]) => {
+  if (!cal.withNames) {
+    doc.setFont(...font.bold);
+    const size = Math.min(...Object.values(FRIDGE_DISHES).map(dish => fitFridgeTextSize(doc, dish.label, w - 8.6 - 1.5, 11 * ts)));
+    const first = Math.min(17, h - 9.5);
+    const step = Math.min(6.8, h - first - 2.2);
+    dishes.forEach(([key], i) => {
       const dish = FRIDGE_DISHES[key];
+      const rowY = y + first + step * i;
       doc.setFillColor(...rgb(dish.color));
-      doc.circle(x + 5.4, rowY - 1.3, 1.4, 'F');
+      doc.circle(x + 5.4, rowY - size * 0.127, 1.5 * size / 11, 'F');
       doc.setFont(...font.bold);
-      doc.setFontSize(11);
-      doc.setTextColor(...rgb('17211B'));
+      doc.setFontSize(size);
+      doc.setTextColor(...rgb(FRIDGE_INK));
       doc.text(dish.label, x + 8.6, rowY);
-      rowY += 6.2;
     });
-    return;
+    return info;
   }
 
-  // Z nazwami: zmniejszamy czcionkę, aż tekst zmieści się w kafelku
-  const textX = x + 8.6;
-  const textW = w - 8.6 - 3;
-  const availableH = h - 13;
-  doc.setFont(...font.regular);
-  let fontSize = 9.5;
-  let lineH;
-  let lines;
-  do {
-    fontSize -= 0.5;
-    doc.setFontSize(fontSize);
-    lineH = fontSize * 0.3528 * 1.22;
-    lines = dishes.flatMap(([key, name]) => {
-      const prefix = FRIDGE_DISHES[key].label + ': ';
-      return doc.splitTextToSize(prefix + (name || ''), textW)
-        .map((text, i) => ({ text, key, prefix: i === 0 ? prefix : '' }));
-    });
-  } while (lines.length * lineH > availableH && fontSize > 6.5);
+  // Z nazwami: wspólna wielkość czcionki z całej kartki, mniejsza tylko gdy tekst się nie mieści
+  const room = h - style.tileTop - 1.2;
+  const fit = fitFridgeNames(doc, font, dishes, w, room, style.nameFont, style.nameMin);
+  const { fontSize, lineH } = fit;
+  let lines = fit.lines;
+  info.shortened = fit.shortened;
+  doc.setFontSize(fontSize);
 
-  const maxLines = Math.floor(availableH / lineH);
+  const maxLines = Math.max(1, Math.floor(room / lineH));
   if (lines.length > maxLines) {
-    lines = lines.slice(0, maxLines);
-    const last = lines[maxLines - 1];
-    last.text = last.text.replace(/\s*\S*$/, '') + '...';
+    lines = trimFridgeLines(lines, maxLines);
+    info.truncated = true;
   }
 
+  const textX = x + 7.6;
   lines.forEach((line, i) => {
-    const lineY = y + 12.5 + lineH * (i + 0.8);
+    const lineY = y + style.tileTop + lineH * (i + 0.8);
     let text = line.text;
     let lineX = textX;
     if (line.prefix && text.startsWith(line.prefix)) {
       doc.setFillColor(...rgb(FRIDGE_DISHES[line.key].color));
-      doc.circle(x + 5.4, lineY - fontSize * 0.12, 1.2, 'F');
+      doc.circle(x + 4.6, lineY - fontSize * 0.12, 1.1 * Math.min(1.2, fontSize / 9), 'F');
       doc.setFont(...font.bold);
-      doc.setTextColor(...rgb('17211B'));
+      doc.setTextColor(...rgb(FRIDGE_INK));
       doc.text(line.prefix, lineX, lineY);
       lineX += doc.getTextWidth(line.prefix);
       text = text.slice(line.prefix.length);
@@ -3843,6 +4452,8 @@ function drawFridgePdfDay(doc, font, rgb, day, x, y, w, h, withNames) {
     doc.setTextColor(...rgb('3D4A43'));
     doc.text(text, lineX, lineY);
   });
+  info.fontSize = fontSize;
+  return info;
 }
 
 // ============================================
@@ -3861,7 +4472,10 @@ const DECLARATION_SEND_LABELS = {
   local: 'e-mail (program pocztowy)',
   pdf: 'PDF',
   'pdf-podpis': 'PDF z podpisem',
-  kopia: 'skopiowana tabela'
+  'pdf-mail': 'PDF e-mailem',
+  'pdf-podpis-mail': 'PDF z podpisem e-mailem',
+  kopia: 'skopiowana tabela',
+  telefon: 'e-mail z telefonu'
 };
 const DECLARATION_MAX_SENDS = 10;      // tyle wysyłek pamiętamy na miesiąc
 const DECLARATION_HTML_SENDS = 3;      // treść deklaracji tylko dla ostatnich wysyłek
@@ -3956,10 +4570,7 @@ function buildDeclarationSnapshot() {
     });
   });
 
-  const priceFirst = parseFloat(document.getElementById('firstCoursePrice')?.value) || 0;
-  const priceSecond = parseFloat(document.getElementById('secondCoursePrice')?.value) || 0;
-  const comboInput = document.getElementById('comboPrice');
-  const priceCombo = comboInput && comboInput.value !== '' ? (parseFloat(comboInput.value) || 0) : priceFirst + priceSecond;
+  const { first: priceFirst, second: priceSecond, combo: priceCombo } = getMealPrices();
   const total = Math.round((counts.first * priceFirst + counts.second * priceSecond + counts.combo * priceCombo) * 100) / 100;
 
   return {
@@ -3971,6 +4582,15 @@ function buildDeclarationSnapshot() {
     total,
     days
   };
+}
+
+// Ceny z formularza: zupa, drugie danie i zestaw (zestaw pusty = suma obu cen)
+function getMealPrices() {
+  const first = parseFloat(document.getElementById('firstCoursePrice')?.value) || 0;
+  const second = parseFloat(document.getElementById('secondCoursePrice')?.value) || 0;
+  const comboInput = document.getElementById('comboPrice');
+  const combo = comboInput && comboInput.value !== '' ? (parseFloat(comboInput.value) || 0) : first + second;
+  return { first, second, combo };
 }
 
 // Zapisuje bieżący stan miesiąca; z $send dopisuje też wysyłkę (co i jak wysłano)
@@ -4007,6 +4627,7 @@ function saveDeclarationSnapshot(send) {
     });
     entry.sends = entry.sends.slice(-DECLARATION_MAX_SENDS);
     entry.sends.slice(0, -DECLARATION_HTML_SENDS).forEach(old => { delete old.html; });
+    setTimeout(renderCheatSheet, 0); // ściągawka pokazuje ostatnią wysłaną deklarację
   }
 
   // Deklaracja zrobiona przed wpisaniem imienia dziecka i niewysłana: zastępujemy ją
@@ -5257,15 +5878,20 @@ function formatReminderTime(date) {
   return `${WEEKDAY_FULL[date.getDay()].toLowerCase()} ${formatDayMonth(date)}, godz. ${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
 }
 
+// Wpłata do 10. dnia miesiąca; sekretariat w weekend jest zamknięty, więc wtedy najpóźniej w piątek
+function getPaymentDay(period) {
+  const payDay = new Date(period.year, period.month - 1, PAYMENT_DUE_DAY);
+  while (payDay.getDay() === 0 || payDay.getDay() === 6) payDay.setDate(payDay.getDate() - 1);
+  return payDay;
+}
+
 // Wydarzenia dla deklaracji na dany miesiąc (tylko te, które są jeszcze przed nami)
 function getReminderPlan(period, total, now = new Date()) {
   const plan = [];
   const monthName = DECLARATION_MONTHS[period.month].toLowerCase();
 
-  // Wpłata: sekretariat w weekend jest zamknięty, więc wtedy najpóźniej w piątek
   const due = new Date(period.year, period.month - 1, PAYMENT_DUE_DAY);
-  const payDay = new Date(due);
-  while (payDay.getDay() === 0 || payDay.getDay() === 6) payDay.setDate(payDay.getDate() - 1);
+  const payDay = getPaymentDay(period);
   let payAt = new Date(payDay.getFullYear(), payDay.getMonth(), payDay.getDate() - 3, 19, 0);
   if (payAt <= now) payAt = new Date(payDay.getFullYear(), payDay.getMonth(), payDay.getDate(), 7, 0);
   if (Number(total) > 0 && payAt > now) {
@@ -5491,10 +6117,152 @@ function initInstallApp() {
   offerBackupInNewApp();
 }
 
+// ============================================
+// CZĘŚĆ 21: ŚCIĄGAWKA NA TEN TYDZIEŃ
+// ============================================
+// Przy wejściu w trakcie miesiąca: co dziecko ma zamówione w tym tygodniu według
+// ostatniej wysłanej deklaracji (Moje deklaracje), z nazwami dań. W weekend
+// pokazujemy kolejny tydzień. Dane są tylko w tej przeglądarce.
+
+const CHEAT_WEEKDAYS = ['Nd', 'Pn', 'Wt', 'Śr', 'Cz', 'Pt', 'Sb'];
+const MONTHS_GENITIVE = ['', 'stycznia', 'lutego', 'marca', 'kwietnia', 'maja', 'czerwca',
+  'lipca', 'sierpnia', 'września', 'października', 'listopada', 'grudnia'];
+
+function isoDay(date) {
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
+}
+
+// Pon–pt bieżącego tygodnia, a w sobotę i niedzielę następnego
+function getCheatSheetWeek(now = new Date()) {
+  const weekday = now.getDay();
+  const weekend = weekday === 0 || weekday === 6;
+  const shift = weekend ? (weekday === 6 ? 2 : 1) : 1 - weekday;
+  const monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() + shift);
+  const days = Array.from({ length: 5 }, (_, i) => new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + i));
+  return { days, next: weekend };
+}
+
+// "7–11 grudnia" albo "29 grudnia – 2 stycznia"
+function formatCheatWeek(days) {
+  const first = days[0];
+  const last = days[days.length - 1];
+  if (first.getMonth() === last.getMonth()) return `${first.getDate()}–${last.getDate()} ${MONTHS_GENITIVE[last.getMonth() + 1]}`;
+  return `${first.getDate()} ${MONTHS_GENITIVE[first.getMonth() + 1]} – ${last.getDate()} ${MONTHS_GENITIVE[last.getMonth() + 1]}`;
+}
+
+// Dni z ostatniej wysyłki każdej deklaracji, osobno dla każdego dziecka
+function getDeclaredDays() {
+  const children = new Map();
+  Object.entries(loadDeclarations()).forEach(([key, entry]) => {
+    const send = entry.sends && entry.sends[entry.sends.length - 1];
+    if (!send || !Array.isArray(send.days)) return;
+    const name = (entry.child && entry.child.name) || '';
+    if (!children.has(name)) children.set(name, { name, days: new Map() });
+    const child = children.get(name);
+    send.days.forEach(day => {
+      const [dd, mm] = String(day.date).split('.').map(Number);
+      if (!dd || !mm) return;
+      child.days.set(`${entry.year}-${pad2(mm)}-${pad2(dd)}`, { day, key, sentAt: send.at });
+    });
+  });
+  return [...children.values()];
+}
+
+function describeCheatDay(day) {
+  if (day.noLunch) return { cls: 's-none', text: 'Dzień bez obiadu' };
+  if (day.first && day.second) return { cls: 's-full', text: 'Zupa + drugie danie' };
+  if (day.first) return { cls: 's-soup', text: 'Tylko zupa' };
+  if (day.second) return { cls: 's-main', text: 'Tylko drugie danie' };
+  return { cls: 's-nothing', text: 'Bez obiadu (nie zamówiono)' };
+}
+
+function renderCheatSheet(now = new Date()) {
+  const box = document.getElementById('cheatSheet');
+  if (!box) return;
+  const { days, next } = getCheatSheetWeek(now);
+  const today = isoDay(now);
+
+  const cards = getDeclaredDays().map(child => {
+    const rows = days.map(date => ({ date, found: child.days.get(isoDay(date)) }));
+    const found = rows.filter(row => row.found);
+    if (!found.length) return '';
+    const latest = found.reduce((a, b) => (String(b.found.sentAt) > String(a.found.sentAt) ? b : a)).found;
+
+    const items = rows.map(({ date, found: item }) => {
+      const iso = isoDay(date);
+      const classes = ['cheat-day', iso === today ? 'is-today' : '', iso < today ? 'is-past' : ''].filter(Boolean).join(' ');
+      const label = `${CHEAT_WEEKDAYS[date.getDay()]} ${formatDayMonth(date)}`;
+      if (!item) {
+        return `<li class="${classes}"><div class="cheat-date"><strong>${label}</strong></div>
+          <div class="cheat-body"><span class="cheat-status s-unknown">Brak w deklaracji</span></div></li>`;
+      }
+      const status = describeCheatDay(item.day);
+      const dishes = [];
+      if (!item.day.noLunch && item.day.first && item.day.soup) dishes.push(`<li><b>Zupa:</b> ${escapeHtml(item.day.soup)}</li>`);
+      if (!item.day.noLunch && item.day.second && item.day.main) dishes.push(`<li><b>Drugie:</b> ${escapeHtml(item.day.main)}</li>`);
+      return `<li class="${classes}">
+        <div class="cheat-date"><strong>${label}</strong>${iso === today ? '<span class="cheat-today">dziś</span>' : ''}</div>
+        <div class="cheat-body"><span class="cheat-status ${status.cls}">${status.text}</span>${dishes.length ? `<ul class="cheat-dishes">${dishes.join('')}</ul>` : ''}</div>
+      </li>`;
+    }).join('');
+
+    const who = child.name ? `${escapeHtml(child.name)} · ` : '';
+    return `<div class="cheat-card">
+      <header class="cheat-head">
+        <div>
+          <p class="cheat-eyebrow">Ściągawka z deklaracji</p>
+          <h2 class="cheat-title">${next ? 'Przyszły tydzień' : 'Ten tydzień'}: ${formatCheatWeek(days)}</h2>
+          <p class="cheat-sub">${who}deklaracja wysłana ${formatDateTime(latest.sentAt)}</p>
+        </div>
+        <button type="button" class="btn btn-soft btn-sm" data-cheat-open="${escapeHtml(latest.key)}">Cały miesiąc</button>
+      </header>
+      <ol class="cheat-days">${items}</ol>
+    </div>`;
+  }).filter(Boolean);
+
+  box.innerHTML = cards.join('');
+  box.classList.toggle('d-none', !cards.length);
+  if (cards.length) countUsage('sciagawka');
+}
+
+// Wybory z ostatniej wysłanej deklaracji na dany miesiąc (gdy przeglądarka nie ma
+// zapisanych zaznaczeń, np. po wyczyszczeniu danych). Najpierw deklaracja dziecka
+// z formularza, potem ostatnio wysłana.
+function getDeclaredSelections(period) {
+  if (!period) return null;
+  const prefix = `${period.year}-${pad2(period.month)}|`;
+  const childKey = prefix + getDeclarationChild().name.toLowerCase().replace(/\s+/g, ' ');
+  const candidates = Object.entries(loadDeclarations())
+    .filter(([key, entry]) => key.startsWith(prefix) && entry.sends && entry.sends.length)
+    .map(([key, entry]) => ({ key, send: entry.sends[entry.sends.length - 1] }))
+    .filter(item => Array.isArray(item.send.days));
+  if (!candidates.length) return null;
+  const pick = candidates.find(item => item.key === childKey) ||
+    candidates.sort((a, b) => String(b.send.at).localeCompare(String(a.send.at)))[0];
+  const selections = {};
+  pick.send.days.forEach(day => {
+    if (!day.noLunch) selections[day.date] = { first: !!day.first, second: !!day.second };
+  });
+  return { selections, sentAt: pick.send.at };
+}
+
+function initCheatSheet() {
+  const box = document.getElementById('cheatSheet');
+  if (!box) return;
+  box.addEventListener('click', event => {
+    const button = event.target.closest('[data-cheat-open]');
+    if (!button) return;
+    countUsage('sciagawka_miesiac');
+    openArchivedMonth(button.dataset.cheatOpen);
+  });
+  renderCheatSheet();
+}
+
 function initExtraFeatures() {
   initFoodPrefs();
   initReminders();
   initInstallApp();
+  initCheatSheet();
 }
 
 // ============================================
