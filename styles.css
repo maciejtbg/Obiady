@@ -2048,6 +2048,73 @@ body.dark-theme .app-toast {
   font-size: 0.78rem;
 }
 
+/* Zgłoszone nieobecności (odliczane przy wpłacie w następnym miesiącu) */
+.archive-absence-note {
+  margin: 0 0 8px;
+}
+
+.archive-absence,
+.cheat-absence {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 0.78rem;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.archive-absence {
+  flex-shrink: 0;
+  align-self: center;
+  margin-left: auto;
+}
+
+.archive-absence .form-check-input,
+.cheat-absence .form-check-input {
+  margin: 0;
+}
+
+.archive-days li.is-absent {
+  background: var(--accent-soft);
+}
+
+.archive-days li.is-absent .archive-day-choice {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+
+.archive-days li.is-absent .archive-absence {
+  color: var(--accent);
+}
+
+.pay-deduction {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: -4px 0 14px;
+  padding: 10px 14px;
+  border: 1px dashed var(--primary);
+  border-radius: var(--radius-sm);
+  background: var(--primary-soft);
+}
+
+.pay-deduction-label {
+  font-size: 0.8rem;
+  font-weight: 650;
+}
+
+.pay-deduction strong {
+  color: var(--primary-strong);
+  font-size: 1.25rem;
+  font-weight: 800;
+}
+
+.pay-deduction small {
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
 .archive-actions {
   display: flex;
   flex-wrap: wrap;
@@ -2660,6 +2727,17 @@ body.dark-theme .gmail-send-status.is-error {
 .cheat-status.s-none,
 .cheat-status.s-nothing,
 .cheat-status.s-unknown { color: var(--muted); font-weight: 600; }
+.cheat-status.s-absent { color: var(--accent); }
+
+.cheat-dishes.is-absent {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+
+.cheat-absence {
+  width: fit-content;
+  margin-top: 6px;
+}
 
 .cheat-dishes {
   margin: 4px 0 0;

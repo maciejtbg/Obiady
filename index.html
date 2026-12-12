@@ -22,7 +22,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400..800&display=swap" rel="stylesheet">
   <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
   <link rel="stylesheet" href="https://unpkg.com/tippy.js@6/dist/tippy.css">
-  <link rel="stylesheet" href="styles.css?v=7744bebc33">
+  <link rel="stylesheet" href="styles.css?v=70bc844ba5">
 </head>
 
 <body>
@@ -364,6 +364,8 @@ if (sessionStorage.getItem(KLUCZ_SESJI) !== 'true') {
             <span class="total-label">Koszt obiadów z <span id="summaryMonth"></span></span>
             <span class="total-value"><span id="totalCostAllMeals">0.00</span> zł</span>
           </div>
+          <!-- Kwota do wpłaty po odliczeniu zgłoszonych nieobecności z poprzedniego miesiąca -->
+          <div id="paymentDeduction" class="pay-deduction d-none" aria-live="polite"></div>
 
           <div class="stat-list">
             <div class="stat-row stat-soup">
@@ -612,7 +614,7 @@ if (sessionStorage.getItem(KLUCZ_SESJI) !== 'true') {
       </div>
       <details class="privacy-note" id="prywatnosc">
         <summary>Prywatność i statystyki</summary>
-        <p>Dane dziecka, zaznaczenia i „Moje deklaracje” zostają w tej przeglądarce. Na serwer trafiają tylko wczytane pliki z jadłospisem (wspólna lista „Ostatnio wczytane”). Deklarację wysyłasz sam, swoją pocztą albo jako PDF.</p>
+        <p>Dane dziecka, zaznaczenia i „Moje deklaracje” (razem z zaznaczonymi nieobecnościami) zostają w tej przeglądarce. Na serwer trafiają tylko wczytane pliki z jadłospisem (wspólna lista „Ostatnio wczytane”). Deklarację wysyłasz sam, swoją pocztą albo jako PDF.</p>
         <p>Przy wysyłce PDF z Gmaila wiadomość idzie z Twojej przeglądarki prosto do Google, z Twojego konta. Strona dostaje od Google tylko zgodę na wysłanie e-maila (ważną około godziny, zostaje w otwartej karcie) i adres konta, który zapamiętuje ta przeglądarka, żeby następnym razem nie pytać o konto. Strona nie czyta Twojej poczty, a serwer strony nic z tego nie zapisuje.</p>
         <p>Do statystyk przy każdym wejściu zapisujemy: datę i godzinę, adres IP z wyzerowaną końcówką, przybliżone miasto i dostawcę internetu (ustala je usługa ip-api.com na podstawie adresu IP), system, przeglądarkę, rozdzielczość ekranu, język, stronę, z której przychodzisz, i czas wizyty. Liczymy też anonimowo, z których funkcji ktoś skorzystał (bez treści i danych dziecka), i zbieramy opisy błędów strony. Przy wgraniu pliku z jadłospisem zapisujemy jego nazwę, rozmiar, odcisk zawartości (do porównania wersji), wynik wczytania i z jakiego urządzenia go wgrano. Strona nie używa ciasteczek reklamowych ani śledzących.</p>
         <p>Wpisy o wizytach i wgranych plikach usuwamy po 13 miesiącach, opisy błędów po 6 miesiącach, a liczniki funkcji (bez danych o osobach) po 25 miesiącach. Statystyki służą tylko do poprawiania strony.</p>
@@ -633,7 +635,7 @@ if (sessionStorage.getItem(KLUCZ_SESJI) !== 'true') {
 
   <!-- jsPDF, fonts.js i Tippy ładują się dopiero wtedy,
        gdy są potrzebne (patrz loadScriptOnce w script.js) -->
-  <script src="script.js?v=d75204f5b1" onerror="console.error('❌ BŁĄD: script.js nie załadował się!')"></script>
+  <script src="script.js?v=197e52f4b3" onerror="console.error('❌ BŁĄD: script.js nie załadował się!')"></script>
 </body>
 
 </html>

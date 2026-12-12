@@ -36,6 +36,7 @@ return [
     'deklaracja_pdf_podpis_gmail' => ['Deklaracja: PDF z podpisem wysłany z Gmaila (automatycznie)', 'deklaracja'],
     'moje_deklaracje'          => ['Moje deklaracje: podgląd lub ponowne otwarcie', 'deklaracja'],
     'oplacone'                 => ['Moje deklaracje: oznaczenie wpłaty', 'deklaracja'],
+    'nieobecnosc'              => ['Zaznaczenie zgłoszonej nieobecności (odliczenie od wpłaty)', 'deklaracja'],
 
     'przypomnienie_okno'       => ['Przypomnienia: otwarcie okna', 'inne'],
     'przypomnienie_google'     => ['Przypomnienia: Kalendarz Google', 'inne'],

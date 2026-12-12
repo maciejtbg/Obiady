@@ -6,12 +6,16 @@
 //
 // Parametry: m, r (miesiąc i rok deklaracji), kwota, w + wt (przypomnienie i termin
 // wpłaty: RRRRMMDDGGMM, RRRRMMDD), d + dt (przypomnienie i termin deklaracji).
+// Opcjonalnie odl, odm, odd: odliczenie za zgłoszone nieobecności z poprzedniego
+// miesiąca (kwota już pomniejszona), miesiąc tych nieobecności i liczba dni.
 
 date_default_timezone_set('Europe/Warsaw');
 header('Cache-Control: no-store');
 
 const CAL_MONTHS = ['', 'styczeń', 'luty', 'marzec', 'kwiecień', 'maj', 'czerwiec', 'lipiec',
     'sierpień', 'wrzesień', 'październik', 'listopad', 'grudzień'];
+const CAL_MONTHS_LOC = ['', 'styczniu', 'lutym', 'marcu', 'kwietniu', 'maju', 'czerwcu', 'lipcu',
+    'sierpniu', 'wrześniu', 'październiku', 'listopadzie', 'grudniu'];
 const CAL_WEEKDAYS = ['niedziela', 'poniedziałek', 'wtorek', 'środa', 'czwartek', 'piątek', 'sobota'];
 const CAL_SCHOOL_EMAIL = 'agnieszkakupczyk@katolik.info.pl';
 
@@ -82,11 +86,19 @@ if ($payAt && $payDue && cal_near($payAt, $start) && cal_near($payDue, $start) &
     $moved = $payDue->format('d') !== '10'
         ? ' ' . $tenth->format('d.m') . ' wypada w weekend, więc najpóźniej w piątek ' . $payDue->format('d.m') . '.'
         : '';
+    // Odliczenie za nieobecności (ten sam opis co w Kalendarzu Google)
+    $deduction = round((float)str_replace(',', '.', (string)($_GET['odl'] ?? '0')), 2);
+    $deductionMonth = (int)($_GET['odm'] ?? 0);
+    $deductionDays = (int)($_GET['odd'] ?? 0);
+    $deductionLine = ($deduction > 0 && $deduction < 10000 && $deductionMonth >= 1 && $deductionMonth <= 12 && $deductionDays >= 1 && $deductionDays <= 31)
+        ? cal_money($amount + $deduction) . ' z deklaracji minus ' . cal_money($deduction) . ' za zgłoszone nieobecności w ' .
+            CAL_MONTHS_LOC[$deductionMonth] . ' (' . $deductionDays . ($deductionDays === 1 ? ' dzień' : ' dni') . ").\n"
+        : '';
     $events[] = [
         'uid' => sprintf('obiady-wplata-%04d-%02d', $year, $month),
         'at' => $payAt,
         'summary' => 'Obiady: wpłata ' . cal_money($amount) . ' za ' . $monthName,
-        'description' => "Obiady na $monthName $year: " . cal_money($amount) . ", gotówką w sekretariacie szkoły.\n" .
+        'description' => "Obiady na $monthName $year: " . cal_money($amount) . ", gotówką w sekretariacie szkoły.\n" . $deductionLine .
             'Wpłaty są przyjmowane tylko do 10. dnia miesiąca (termin: ' . cal_day($payDue) . ').' . $moved . "\n" . $appUrl,
     ];
 }

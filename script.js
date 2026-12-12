@@ -1415,6 +1415,7 @@ function attachSummaryListeners() {
     selectedSecondCoursesCountSpan.textContent = countSecond + countCombo;
     totalSecondCoursesCostSpan.textContent = totalSecondCost.toFixed(2);
     totalCostAllMealsSpan.textContent = totalAllMealsCost.toFixed(2);
+    updatePaymentDeduction();
 
     // Dolny pasek na telefonie
     const mobileTotal = document.getElementById('mobileTotalCost');
@@ -3873,9 +3874,13 @@ function collectFridgeCalendar() {
   const childName = (document.getElementById('childName')?.value || document.getElementById('childNamePDF')?.value || '').trim();
   const childClass = (document.getElementById('childClass')?.value || document.getElementById('childClassPDF')?.value || '').trim();
   const period = getMenuPeriod();
+  const declared = Math.round(total * 100) / 100;
+  // Kwota do wpłaty: minus zgłoszone nieobecności z poprzedniego miesiąca (CZĘŚĆ 15)
+  const pay = period ? getPaymentBreakdown(period, declared, childName) : null;
   return {
     monthYear, childName, childClass, weeks, counts, withNames: false, withAmounts: false,
-    total: Math.round(total * 100) / 100,
+    total: declared,
+    pay,
     monthName: period ? DECLARATION_MONTHS[period.month].toLowerCase() : '',
     payDay: period ? getPaymentDay(period) : null,
     absenceEmail: (document.getElementById('emailTo')?.value || '').trim() || SCHOOL_EMAIL
@@ -3889,12 +3894,19 @@ function formatFridgePayDay(date) {
   return `${WEEKDAY_GENITIVE[date.getDay()]} ${formatDayMonth(date)}`;
 }
 
+// Kwota do wpłaty: obiady z kartki minus zgłoszone nieobecności z poprzedniego miesiąca
+function getFridgeAmountDue(cal) {
+  const deduction = (cal.pay && cal.pay.deduction) || 0;
+  return Math.max(0, Math.round((cal.total - deduction) * 100) / 100);
+}
+
 // Zasady z deklaracji: zgłoszona nieobecność jest odliczana od wpłaty w następnym miesiącu
 function getFridgeAmountNotes(cal) {
   return [
+    cal.pay && cal.pay.deduction ? `Do zapłaty: ${describeDeduction(cal.pay)}.` : null,
     'Cena przy dniu to koszt obiadu w tym dniu. Za zgłoszoną nieobecność ta kwota jest odliczana przy wpłacie w następnym miesiącu.',
     `Nieobecność zgłoś mailem najpóźniej do godz. 8:00 następnego dnia: ${cal.absenceEmail}`
-  ];
+  ].filter(Boolean);
 }
 
 // Dania zamówione danego dnia: [['soup', nazwa], ['main', nazwa]]
@@ -3970,7 +3982,7 @@ function buildFridgeCalendarText(cal) {
     if (cal.counts[key]) lines.push(`  ${s.label.padEnd(25)}${formatDaysCount(cal.counts[key])}`);
   });
   if (cal.withAmounts) {
-    lines.push('', `DO ZAPŁATY: ${formatMoney(cal.total)}` +
+    lines.push('', `DO ZAPŁATY: ${formatMoney(getFridgeAmountDue(cal))}` +
       (cal.payDay ? ` (wpłata gotówką w sekretariacie do ${formatFridgePayDay(cal.payDay)})` : ''));
     getFridgeAmountNotes(cal).forEach(note => lines.push(note));
   }
@@ -4011,7 +4023,7 @@ function buildFridgeCalendarDocx(cal) {
   const linesOf = (text, hp, width) => Math.max(1, Math.ceil(String(text).length * hp * 5.2 / width));
   const subtitle = getFridgeCalendarSubtitle(cal);
   const payText = cal.payDay ? `   wpłata gotówką w sekretariacie do ${formatFridgePayDay(cal.payDay)}` : '';
-  const amountsText = `Do zapłaty za ${cal.monthName}: ${formatMoney(cal.total)}${payText}`;
+  const amountsText = `Do zapłaty za ${cal.monthName}: ${formatMoney(getFridgeAmountDue(cal))}${payText}`;
   const legendText = Object.entries(FRIDGE_STATUSES).filter(([key]) => cal.counts[key])
     .map(([key, s]) => ` ${s.label}  ${formatDaysCount(cal.counts[key])}      `).join('');
   const notes = cal.withAmounts ? getFridgeAmountNotes(cal) : [];
@@ -4125,7 +4137,7 @@ function buildFridgeCalendarDocx(cal) {
     .join(''), { before: 100 });
 
   const amounts = cal.withAmounts
-    ? para(run(`Do zapłaty za ${cal.monthName}: `, { size: 22 }) + run(formatMoney(cal.total), { bold: true, size: 26, color: '1F9D63' }) +
+    ? para(run(`Do zapłaty za ${cal.monthName}: `, { size: 22 }) + run(formatMoney(getFridgeAmountDue(cal)), { bold: true, size: 26, color: '1F9D63' }) +
       (payText ? run(payText, { size: 19, color: MUTED }) : ''), { after: 160 })
     : '';
   const notesXml = notes.map((note, i) => para(run(note, { size: 16, color: MUTED }), { before: i ? 0 : 120 })).join('');
@@ -4408,7 +4420,7 @@ function drawFridgeCard(doc, font, cal, setup) {
   if (cal.withAmounts) {
     let x = M;
     [[`Do zapłaty za ${cal.monthName}: `, font.regular, 11, FRIDGE_INK],
-      [formatMoney(cal.total), font.heavy, 13, '1F9D63']].forEach(([text, style, size, color]) => {
+      [formatMoney(getFridgeAmountDue(cal)), font.heavy, 13, '1F9D63']].forEach(([text, style, size, color]) => {
       doc.setFont(...style);
       doc.setFontSize(size);
       doc.setTextColor(...rgb(color));
@@ -4967,14 +4979,20 @@ function initDeclarationArchive() {
     if (button.dataset.action === 'open') openArchivedMonth(key);
     if (button.dataset.action === 'delete') deleteArchivedDeclaration(key);
     if (button.dataset.action === 'remind') {
-      const entry = loadDeclarations()[key];
-      if (entry) openReminderDialog({ month: entry.month, year: entry.year }, (entry.sends[entry.sends.length - 1] || entry).total);
+      const entries = loadDeclarations();
+      const entry = entries[key];
+      if (!entry) return;
+      const period = { month: entry.month, year: entry.year };
+      openReminderDialog(period, getPaymentBreakdown(period, (entry.sends[entry.sends.length - 1] || entry).total, entry.child.name, entries));
     }
   });
   list.addEventListener('change', event => {
     const key = event.target.closest('details')?.dataset.key;
     if (key && event.target.dataset.action === 'paid') setDeclarationPaid(key, event.target.checked);
+    if (key && event.target.dataset.action === 'absence') setDeclarationAbsence(key, event.target.dataset.date, event.target.checked);
   });
+  // Imię dziecka wybiera deklarację z poprzedniego miesiąca do odliczenia
+  ['childName', 'childNamePDF'].forEach(id => document.getElementById(id)?.addEventListener('input', updatePaymentDeduction));
   renderDeclarationArchive();
 }
 
@@ -4991,7 +5009,7 @@ function renderDeclarationArchive() {
 
   section.classList.toggle('d-none', keys.length === 0);
   document.querySelector('.app-grid')?.classList.toggle('has-archive', keys.length > 0);
-  list.innerHTML = keys.map(key => renderDeclarationEntry(key, entries[key])).join('');
+  list.innerHTML = keys.map(key => renderDeclarationEntry(key, entries[key], entries)).join('');
   list.querySelectorAll('details').forEach(details => {
     details.addEventListener('toggle', () => {
       if (details.open) openDeclarationKeys.add(details.dataset.key);
@@ -5000,10 +5018,14 @@ function renderDeclarationArchive() {
   });
 }
 
-function renderDeclarationEntry(key, entry) {
+function renderDeclarationEntry(key, entry, entries) {
   const lastSend = entry.sends[entry.sends.length - 1] || null;
   // Pokazujemy to, co wysłano; bez wysyłki bieżący stan
   const shown = lastSend || entry;
+  const pay = getPaymentBreakdown({ month: entry.month, year: entry.year }, shown.total, entry.child.name, entries);
+  const own = getEntryAbsences(entry);
+  const absent = new Set(Array.isArray(entry.absences) ? entry.absences : []);
+  const deductionMonth = DECLARATION_MONTHS[getDeductionPeriod(entry).month].toLowerCase();
   const status = declarationStatus(entry);
   const childLine = [entry.child.name, entry.child.cls && `klasa ${entry.child.cls}`].filter(Boolean).join(', ');
   const due = `10.${String(entry.month).padStart(2, '0')}.${entry.year}`;
@@ -5019,10 +5041,16 @@ function renderDeclarationEntry(key, entry) {
     const names = [day.first && day.soup, day.second && day.main].filter(Boolean).map(escapeHtml).join(' · ');
     const weekday = getDayOfWeekPL(new Date(entry.year, entry.month - 1, parseInt(day.date, 10)).getDay(), true);
     const off = day.noLunch || (!day.first && !day.second);
+    const isAbsent = !off && absent.has(day.date);
+    const absence = off ? '' : `
+        <label class="archive-absence">
+          <input type="checkbox" class="form-check-input" data-action="absence" data-date="${escapeHtml(day.date)}" ${isAbsent ? 'checked' : ''}>
+          Nieobecność
+        </label>`;
     return `
-      <li class="${off ? 'is-off' : ''}">
+      <li class="${off ? 'is-off' : ''}${isAbsent ? ' is-absent' : ''}">
         <span class="archive-day-date">${escapeHtml(day.date)} <small>${weekday}</small></span>
-        <span class="archive-day-choice">${describeDeclarationChoice(day)}${names ? `<small>${names}</small>` : ''}</span>
+        <span class="archive-day-choice">${describeDeclarationChoice(day)}${names ? `<small>${names}</small>` : ''}</span>${absence}
       </li>`;
   }).join('');
 
@@ -5033,7 +5061,7 @@ function renderDeclarationEntry(key, entry) {
           <strong>${DECLARATION_MONTHS[entry.month]} ${entry.year}</strong>
           ${childLine ? `<small>${escapeHtml(childLine)}</small>` : ''}
         </span>
-        <span class="archive-total">${formatMoney(shown.total)}</span>
+        <span class="archive-total">${formatMoney(pay.toPay)}</span>
         <span class="archive-status ${status.cls}">${status.text}</span>
         ${entry.paidAt ? '<span class="archive-status is-paid">Zapłacona</span>' : ''}
       </summary>
@@ -5041,7 +5069,8 @@ function renderDeclarationEntry(key, entry) {
         <div class="archive-pay">
           <div>
             <span class="archive-label">Do zapłaty</span>
-            <strong>${formatMoney(shown.total)}</strong>
+            <strong>${formatMoney(pay.toPay)}</strong>
+            ${pay.deduction ? `<small>${escapeHtml(describeDeduction(pay))}</small>` : ''}
             <small>${entry.paidAt ? `zapłacono ${formatDateTime(entry.paidAt)}` : `wpłata do ${due} w sekretariacie`}</small>
           </div>
           <label class="archive-paid">
@@ -5056,11 +5085,14 @@ function renderDeclarationEntry(key, entry) {
         ${sends ? `<ul class="archive-sends">${sends}</ul>` : '<p class="archive-note">Deklaracja jest przygotowana, ale nie została wysłana ani pobrana.</p>'}
 
         <h4 class="archive-subtitle">Wybrane obiady</h4>
+        ${shown.days.some(isOrderedDay) ? `<p class="archive-note archive-absence-note">${own.days.length
+          ? `Zgłoszone nieobecności: ${formatDaysCount(own.days.length)}, ${formatMoney(own.amount)}. Szkoła odliczy tę kwotę przy wpłacie za ${deductionMonth}.`
+          : `Zaznacz „Nieobecność” przy dniach, w które zgłoszono nieobecność dziecka (e-mailem, najpóźniej do 8:00 następnego dnia). Szkoła odliczy te obiady przy wpłacie za ${deductionMonth}.`}</p>` : ''}
         <ul class="archive-days">${days}</ul>
 
         <div class="archive-actions">
           ${entry.menu ? '<button type="button" class="btn btn-soft btn-sm" data-action="open">Otwórz ten miesiąc w tabeli</button>' : ''}
-          ${!entry.paidAt && getReminderPlan({ month: entry.month, year: entry.year }, shown.total).length ? '<button type="button" class="btn btn-soft btn-sm" data-action="remind">Przypomnij w kalendarzu</button>' : ''}
+          ${!entry.paidAt && getReminderPlan({ month: entry.month, year: entry.year }, pay).length ? '<button type="button" class="btn btn-soft btn-sm" data-action="remind">Przypomnij w kalendarzu</button>' : ''}
           <button type="button" class="btn btn-link-muted btn-sm" data-action="delete">Usuń z tej przeglądarki</button>
         </div>
       </div>
@@ -5074,6 +5106,118 @@ function setDeclarationPaid(key, paid) {
   entries[key].paidAt = paid ? new Date().toISOString() : null;
   storeDeclarations(entries);
   renderDeclarationArchive();
+}
+
+// Zgłoszone nieobecności (zasady z deklaracji): rodzic zaznacza w „Moich deklaracjach”
+// albo w ściągawce dni, w które zgłosił szkole nieobecność dziecka. Szkoła odlicza
+// cenę tych obiadów przy wpłacie w następnym miesiącu (za czerwiec we wrześniu).
+// Zaznaczone dni są w pozycji miesiąca (entry.absences), tylko w tej przeglądarce.
+
+const MONTHS_LOCATIVE = ['', 'styczniu', 'lutym', 'marcu', 'kwietniu', 'maju', 'czerwcu',
+  'lipcu', 'sierpniu', 'wrześniu', 'październiku', 'listopadzie', 'grudniu'];
+
+// Dni z wersji wysłanej do szkoły (bez wysyłki bieżący stan)
+function getEntryDays(entry) {
+  const last = entry.sends && entry.sends[entry.sends.length - 1];
+  return (last && Array.isArray(last.days) ? last.days : entry.days) || [];
+}
+
+function isOrderedDay(day) {
+  return !!day && !day.noLunch && !!(day.first || day.second);
+}
+
+// Cena obiadu z danego dnia: zestaw, sama zupa albo samo drugie danie
+function getDayPrice(day, prices) {
+  if (!isOrderedDay(day)) return 0;
+  const p = prices || {};
+  return Number(day.first && day.second ? p.combo : day.first ? p.first : p.second) || 0;
+}
+
+function getEntryAbsences(entry) {
+  const marked = new Set(Array.isArray(entry.absences) ? entry.absences : []);
+  const days = getEntryDays(entry).filter(day => isOrderedDay(day) && marked.has(day.date));
+  const amount = days.reduce((sum, day) => sum + getDayPrice(day, entry.prices), 0);
+  return { days, amount: Math.round(amount * 100) / 100 };
+}
+
+// Przy wpłacie za który miesiąc szkoła odliczy nieobecności (w lipcu i sierpniu obiadów nie ma)
+function getDeductionPeriod(period) {
+  const month = period.month === 12 ? 1 : period.month + 1;
+  const year = period.month === 12 ? period.year + 1 : period.year;
+  return { month: month === 7 || month === 8 ? 9 : month, year };
+}
+
+// Z którego miesiąca nieobecności odlicza się przy wpłacie za dany miesiąc
+function getAbsencePeriod(period) {
+  if (period.month === 9) return { month: 6, year: period.year };
+  return period.month === 1 ? { month: 12, year: period.year - 1 } : { month: period.month - 1, year: period.year };
+}
+
+// Deklaracja tego samego dziecka z poprzedniego miesiąca. Gdy w jednej z nich nie ma
+// imienia, wystarczy, że w tamtym miesiącu jest tylko jedna deklaracja.
+function findAbsenceEntry(period, childName, entries) {
+  const prev = getAbsencePeriod(period);
+  const exact = entries[getDeclarationKey(prev, childName || '')];
+  if (exact) return exact;
+  const prefix = `${prev.year}-${pad2(prev.month)}|`;
+  const keys = Object.keys(entries).filter(key => key.startsWith(prefix));
+  if (keys.length !== 1) return null;
+  const other = entries[keys[0]];
+  return !childName || !(other.child && other.child.name) ? other : null;
+}
+
+// Kwota do wpłaty: deklaracja minus zgłoszone nieobecności z poprzedniego miesiąca
+function getPaymentBreakdown(period, declared, childName, entries = loadDeclarations()) {
+  const source = period ? findAbsenceEntry(period, childName, entries) : null;
+  const absences = source ? getEntryAbsences(source) : { days: [], amount: 0 };
+  const total = Number(declared) || 0;
+  return {
+    declared: total,
+    deduction: absences.amount,
+    days: absences.days.length,
+    fromMonth: source ? source.month : null,
+    toPay: Math.max(0, Math.round((total - absences.amount) * 100) / 100),
+    left: Math.max(0, Math.round((absences.amount - total) * 100) / 100)
+  };
+}
+
+// "410,00 zł z deklaracji minus 70,50 zł za zgłoszone nieobecności w grudniu (3 dni)"
+function describeDeduction(pay) {
+  const text = `${formatMoney(pay.declared)} z deklaracji minus ${formatMoney(pay.deduction)} ` +
+    `za zgłoszone nieobecności w ${MONTHS_LOCATIVE[pay.fromMonth]} (${formatDaysCount(pay.days)})`;
+  return pay.left
+    ? `${text}. Nieobecności są warte o ${formatMoney(pay.left)} więcej niż ta wpłata, zapytaj w sekretariacie, jak je rozliczą`
+    : text;
+}
+
+function setDeclarationAbsence(key, date, absent) {
+  const entries = loadDeclarations();
+  const entry = entries[key];
+  if (!entry || !date) return;
+  const marked = new Set(Array.isArray(entry.absences) ? entry.absences : []);
+  if (absent) marked.add(date);
+  else marked.delete(date);
+  entry.absences = [...marked].sort((a, b) => parseInt(a, 10) - parseInt(b, 10));
+  entry.updatedAt = new Date().toISOString();
+  if (absent) countUsage('nieobecnosc');
+  storeDeclarations(entries);
+  renderDeclarationArchive();
+  renderCheatSheet();
+  updatePaymentDeduction();
+}
+
+// Podsumowanie: kwota do wpłaty po odliczeniu nieobecności z poprzedniego miesiąca
+function updatePaymentDeduction() {
+  const box = document.getElementById('paymentDeduction');
+  if (!box) return;
+  const period = getMenuPeriod();
+  const declared = parseFloat(document.getElementById('totalCostAllMeals')?.textContent) || 0;
+  const pay = period ? getPaymentBreakdown(period, declared, getDeclarationChild().name) : null;
+  const show = !!(pay && pay.deduction);
+  box.classList.toggle('d-none', !show);
+  box.innerHTML = show
+    ? `<span class="pay-deduction-label">Do wpłaty w sekretariacie</span><strong>${formatMoney(pay.toPay)}</strong><small>${escapeHtml(describeDeduction(pay))}</small>`
+    : '';
 }
 
 function deleteArchivedDeclaration(key) {
@@ -5418,6 +5562,9 @@ function cleanImportedDeclaration(entry) {
     prices: numbers(entry.prices),
     counts: numbers(entry.counts),
     total: Number(entry.total) || 0,
+    absences: Array.isArray(entry.absences)
+      ? entry.absences.filter(date => typeof date === 'string' && /^\d{1,2}\.\d{1,2}\.?$/.test(date)).slice(0, 31)
+      : [],
     sends: entry.sends.filter(send => send && typeof send === 'object' && Array.isArray(send.days))
       .map(send => Object.assign({}, send, { total: Number(send.total) || 0, counts: numbers(send.counts) }))
   });
@@ -6160,10 +6307,13 @@ function getPaymentDay(period) {
   return payDay;
 }
 
-// Wydarzenia dla deklaracji na dany miesiąc (tylko te, które są jeszcze przed nami)
-function getReminderPlan(period, total, now = new Date()) {
+// Wydarzenia dla deklaracji na dany miesiąc (tylko te, które są jeszcze przed nami).
+// $pay: kwota albo wynik getPaymentBreakdown (kwota po odliczeniu nieobecności).
+function getReminderPlan(period, pay, now = new Date()) {
   const plan = [];
   const monthName = DECLARATION_MONTHS[period.month].toLowerCase();
+  const payment = pay && typeof pay === 'object' ? pay : { toPay: Number(pay) || 0, deduction: 0 };
+  const total = payment.toPay;
 
   const due = new Date(period.year, period.month - 1, PAYMENT_DUE_DAY);
   const payDay = getPaymentDay(period);
@@ -6180,10 +6330,11 @@ function getReminderPlan(period, total, now = new Date()) {
       when: `Termin: ${WEEKDAY_FULL[payDay.getDay()].toLowerCase()} ${formatDayMonth(payDay)}, gotówką w sekretariacie`,
       details: [
         `Obiady na ${monthName} ${period.year}: ${formatMoney(total)}, gotówką w sekretariacie szkoły.`,
+        payment.deduction ? `${describeDeduction(payment)}.` : null,
         `Wpłaty są przyjmowane tylko do ${PAYMENT_DUE_DAY}. dnia miesiąca.` +
           (moved ? ` ${formatDayMonth(due)} wypada w weekend, więc najpóźniej w piątek ${formatDayMonth(payDay)}.` : ''),
         appBaseUrl()
-      ].join('\n')
+      ].filter(Boolean).join('\n')
     });
   }
 
@@ -6225,14 +6376,20 @@ function googleCalendarUrl(event) {
   return `https://calendar.google.com/calendar/render?${params}`;
 }
 
-function reminderIcsUrl(period, total, plan) {
+function reminderIcsUrl(period, pay, plan) {
   const params = new URLSearchParams({ m: period.month, r: period.year });
   const payment = plan.find(event => event.type === 'wplata');
   const declaration = plan.find(event => event.type === 'deklaracja');
   if (payment) {
-    params.set('kwota', Number(total).toFixed(2));
+    params.set('kwota', Number(pay.toPay).toFixed(2));
     params.set('w', reminderStamp(payment.at));
     params.set('wt', dateStamp(payment.deadline));
+    // Odliczenie za nieobecności: kwota, miesiąc i liczba dni (do opisu wydarzenia)
+    if (pay.deduction) {
+      params.set('odl', Number(pay.deduction).toFixed(2));
+      params.set('odm', pay.fromMonth);
+      params.set('odd', pay.days);
+    }
   }
   if (declaration) {
     params.set('d', reminderStamp(declaration.at));
@@ -6246,9 +6403,9 @@ function isAppleMobile() {
   return /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
 }
 
-function openReminderDialog(period, total) {
+function openReminderDialog(period, pay) {
   countUsage('przypomnienie_okno');
-  const plan = getReminderPlan(period, total);
+  const plan = getReminderPlan(period, pay);
   if (!plan.length) {
     showSimpleToast('Terminy tej deklaracji już minęły', 'info');
     return;
@@ -6271,11 +6428,14 @@ function openReminderDialog(period, total) {
     <p class="reminder-intro">Terminy z deklaracji: wpłata do ${PAYMENT_DUE_DAY}. dnia miesiąca, deklaracja na kolejny miesiąc do końca miesiąca.</p>
     <ul class="reminder-list">${items}</ul>
     <div class="app-dialog-actions">
-      <a class="btn btn-primary" id="reminderIcsLink" href="${escapeHtml(reminderIcsUrl(period, total, plan))}" data-usage="przypomnienie_ics">${apple ? 'Dodaj do Kalendarza w iPhonie' : `Dodaj ${plan.length > 1 ? 'oba' : ''} do kalendarza (plik .ics)`}</a>
+      <a class="btn btn-primary" id="reminderIcsLink" href="${escapeHtml(reminderIcsUrl(period, pay, plan))}" data-usage="przypomnienie_ics">${apple ? 'Dodaj do Kalendarza w iPhonie' : `Dodaj ${plan.length > 1 ? 'oba' : ''} do kalendarza (plik .ics)`}</a>
     </div>
     <p class="reminder-note">${apple
       ? 'iPhone pokaże wydarzenia i zapyta o dodanie ich do Kalendarza.'
-      : 'Plik otworzy Outlook, Kalendarz Apple i większość kalendarzy. Na Androidzie najprościej użyć przycisku Kalendarz Google.'}</p>`;
+      : 'Plik otworzy Outlook, Kalendarz Apple i większość kalendarzy. Na Androidzie najprościej użyć przycisku Kalendarz Google.'}</p>
+    ${pay.deduction && plan.some(event => event.type === 'wplata')
+      ? `<p class="reminder-note">Kwota wpłaty uwzględnia nieobecności z ${MONTHS_GENITIVE[pay.fromMonth]} zaznaczone do dziś (odliczenie ${formatMoney(pay.deduction)}).</p>`
+      : ''}`;
   openAppDialog('reminders', html, () => false, { sheet: true, label: 'Przypomnienia w kalendarzu' });
 }
 
@@ -6283,7 +6443,7 @@ function initReminders() {
   document.getElementById('reminderBtn')?.addEventListener('click', () => {
     flushDeclarationRefresh();
     const snapshot = buildDeclarationSnapshot();
-    if (snapshot) openReminderDialog(snapshot.period, snapshot.total);
+    if (snapshot) openReminderDialog(snapshot.period, getPaymentBreakdown(snapshot.period, snapshot.total, snapshot.child.name));
   });
 }
 
@@ -6434,10 +6594,11 @@ function getDeclaredDays() {
     const name = (entry.child && entry.child.name) || '';
     if (!children.has(name)) children.set(name, { name, days: new Map() });
     const child = children.get(name);
+    const absences = new Set(Array.isArray(entry.absences) ? entry.absences : []);
     send.days.forEach(day => {
       const [dd, mm] = String(day.date).split('.').map(Number);
       if (!dd || !mm) return;
-      child.days.set(`${entry.year}-${pad2(mm)}-${pad2(dd)}`, { day, key, sentAt: send.at });
+      child.days.set(`${entry.year}-${pad2(mm)}-${pad2(dd)}`, { day, key, sentAt: send.at, absent: isOrderedDay(day) && absences.has(day.date) });
     });
   });
   return [...children.values()];
@@ -6471,13 +6632,18 @@ function renderCheatSheet(now = new Date()) {
         return `<li class="${classes}"><div class="cheat-date"><strong>${label}</strong></div>
           <div class="cheat-body"><span class="cheat-status s-unknown">Brak w deklaracji</span></div></li>`;
       }
-      const status = describeCheatDay(item.day);
+      const status = item.absent ? { cls: 's-absent', text: 'Nieobecność' } : describeCheatDay(item.day);
+      const absence = isOrderedDay(item.day) ? `
+          <label class="cheat-absence">
+            <input type="checkbox" class="form-check-input" data-cheat-absence data-key="${escapeHtml(item.key)}" data-date="${escapeHtml(item.day.date)}" ${item.absent ? 'checked' : ''}>
+            Zgłoszono nieobecność
+          </label>` : '';
       const dishes = [];
       if (!item.day.noLunch && item.day.first && item.day.soup) dishes.push(`<li><b>Zupa:</b> ${escapeHtml(item.day.soup)}</li>`);
       if (!item.day.noLunch && item.day.second && item.day.main) dishes.push(`<li><b>Drugie:</b> ${escapeHtml(item.day.main)}</li>`);
       return `<li class="${classes}">
         <div class="cheat-date"><strong>${label}</strong>${iso === today ? '<span class="cheat-today">dziś</span>' : ''}</div>
-        <div class="cheat-body"><span class="cheat-status ${status.cls}">${status.text}</span>${dishes.length ? `<ul class="cheat-dishes">${dishes.join('')}</ul>` : ''}</div>
+        <div class="cheat-body"><span class="cheat-status ${status.cls}">${status.text}</span>${dishes.length ? `<ul class="cheat-dishes${item.absent ? ' is-absent' : ''}">${dishes.join('')}</ul>` : ''}${absence}</div>
       </li>`;
     }).join('');
 
@@ -6529,6 +6695,10 @@ function initCheatSheet() {
     if (!button) return;
     countUsage('sciagawka_miesiac');
     openArchivedMonth(button.dataset.cheatOpen);
+  });
+  box.addEventListener('change', event => {
+    const input = event.target.closest('[data-cheat-absence]');
+    if (input) setDeclarationAbsence(input.dataset.key, input.dataset.date, input.checked);
   });
   renderCheatSheet();
 }
