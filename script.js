@@ -3905,7 +3905,7 @@ function getFridgeAmountNotes(cal) {
   return [
     cal.pay && cal.pay.deduction ? `Do zapłaty: ${describeDeduction(cal.pay)}.` : null,
     'Cena przy dniu to koszt obiadu w tym dniu. Za zgłoszoną nieobecność ta kwota jest odliczana przy wpłacie w następnym miesiącu.',
-    `Nieobecność zgłoś mailem najpóźniej do godz. 8:00 następnego dnia: ${cal.absenceEmail}`
+    `Nieobecność zgłoś mailem najpóźniej do godz. 8:00 w dniu obiadu: ${cal.absenceEmail}`
   ].filter(Boolean);
 }
 
@@ -4920,7 +4920,10 @@ function saveDeclarationSnapshot(send) {
   // Deklaracja zrobiona przed wpisaniem imienia dziecka i niewysłana: zastępujemy ją
   if (snapshot.child.name) {
     const unnamedKey = getDeclarationKey(snapshot.period, '');
-    if (entries[unnamedKey] && !entries[unnamedKey].sends.length) delete entries[unnamedKey];
+    if (entries[unnamedKey] && !entries[unnamedKey].sends.length) {
+      delete entries[unnamedKey];
+      noteEntryDeleted(unnamedKey);
+    }
   }
 
   entries[key] = entry;
@@ -4978,6 +4981,10 @@ function initDeclarationArchive() {
     if (button.dataset.action === 'show') showArchivedDeclaration(key, Number(button.dataset.index));
     if (button.dataset.action === 'open') openArchivedMonth(key);
     if (button.dataset.action === 'delete') deleteArchivedDeclaration(key);
+    if (button.dataset.action === 'cancel') {
+      const entry = loadDeclarations()[key];
+      if (entry) openAbsenceDialog(entry.child.name);
+    }
     if (button.dataset.action === 'remind') {
       const entries = loadDeclarations();
       const entry = entries[key];
@@ -5026,6 +5033,8 @@ function renderDeclarationEntry(key, entry, entries) {
   const own = getEntryAbsences(entry);
   const absent = new Set(Array.isArray(entry.absences) ? entry.absences : []);
   const deductionMonth = DECLARATION_MONTHS[getDeductionPeriod(entry).month].toLowerCase();
+  const now = new Date();
+  const canCancel = !!lastSend && lastSend.days.some(day => !absent.has(day.date) && canStillCancel(entry, day, now));
   const status = declarationStatus(entry);
   const childLine = [entry.child.name, entry.child.cls && `klasa ${entry.child.cls}`].filter(Boolean).join(', ');
   const due = `10.${String(entry.month).padStart(2, '0')}.${entry.year}`;
@@ -5042,6 +5051,7 @@ function renderDeclarationEntry(key, entry, entries) {
     const weekday = getDayOfWeekPL(new Date(entry.year, entry.month - 1, parseInt(day.date, 10)).getDay(), true);
     const off = day.noLunch || (!day.first && !day.second);
     const isAbsent = !off && absent.has(day.date);
+    const report = isAbsent ? findAbsenceReport(entry, day.date) : null;
     const absence = off ? '' : `
         <label class="archive-absence">
           <input type="checkbox" class="form-check-input" data-action="absence" data-date="${escapeHtml(day.date)}" ${isAbsent ? 'checked' : ''}>
@@ -5050,7 +5060,7 @@ function renderDeclarationEntry(key, entry, entries) {
     return `
       <li class="${off ? 'is-off' : ''}${isAbsent ? ' is-absent' : ''}">
         <span class="archive-day-date">${escapeHtml(day.date)} <small>${weekday}</small></span>
-        <span class="archive-day-choice">${describeDeclarationChoice(day)}${names ? `<small>${names}</small>` : ''}</span>${absence}
+        <span class="archive-day-choice">${describeDeclarationChoice(day)}${names ? `<small>${names}</small>` : ''}${report ? `<small class="archive-report">odwołano e-mailem ${formatDateTime(report.at, true)}</small>` : ''}</span>${absence}
       </li>`;
   }).join('');
 
@@ -5087,10 +5097,11 @@ function renderDeclarationEntry(key, entry, entries) {
         <h4 class="archive-subtitle">Wybrane obiady</h4>
         ${shown.days.some(isOrderedDay) ? `<p class="archive-note archive-absence-note">${own.days.length
           ? `Zgłoszone nieobecności: ${formatDaysCount(own.days.length)}, ${formatMoney(own.amount)}. Szkoła odliczy tę kwotę przy wpłacie za ${deductionMonth}.`
-          : `Zaznacz „Nieobecność” przy dniach, w które zgłoszono nieobecność dziecka (e-mailem, najpóźniej do 8:00 następnego dnia). Szkoła odliczy te obiady przy wpłacie za ${deductionMonth}.`}</p>` : ''}
+          : `Zaznacz „Nieobecność” przy dniach, w które zgłoszono nieobecność dziecka (e-mailem, najpóźniej do 8:00 w dniu obiadu), albo użyj przycisku „Odwołaj obiady”. Szkoła odliczy te obiady przy wpłacie za ${deductionMonth}.`}</p>` : ''}
         <ul class="archive-days">${days}</ul>
 
         <div class="archive-actions">
+          ${canCancel ? '<button type="button" class="btn btn-primary btn-sm" data-action="cancel">Odwołaj obiady</button>' : ''}
           ${entry.menu ? '<button type="button" class="btn btn-soft btn-sm" data-action="open">Otwórz ten miesiąc w tabeli</button>' : ''}
           ${!entry.paidAt && getReminderPlan({ month: entry.month, year: entry.year }, pay).length ? '<button type="button" class="btn btn-soft btn-sm" data-action="remind">Przypomnij w kalendarzu</button>' : ''}
           <button type="button" class="btn btn-link-muted btn-sm" data-action="delete">Usuń z tej przeglądarki</button>
@@ -5104,6 +5115,7 @@ function setDeclarationPaid(key, paid) {
   const entries = loadDeclarations();
   if (!entries[key]) return;
   entries[key].paidAt = paid ? new Date().toISOString() : null;
+  entries[key].updatedAt = new Date().toISOString();
   storeDeclarations(entries);
   renderDeclarationArchive();
 }
@@ -5228,8 +5240,12 @@ function deleteArchivedDeclaration(key) {
   if (!confirm(`Usunąć zapisaną deklarację na ${label} z tej przeglądarki?`)) return;
   delete entries[key];
   openDeclarationKeys.delete(key);
+  noteEntryDeleted(key);
   storeDeclarations(entries);
   renderDeclarationArchive();
+  // Ściągawka i kwota po odliczeniu też biorą dane z Moich deklaracji
+  renderCheatSheet();
+  updatePaymentDeduction();
 }
 
 // Wczytuje zapisany jadłospis miesiąca z wyborami i cenami z deklaracji
@@ -5564,6 +5580,15 @@ function cleanImportedDeclaration(entry) {
     total: Number(entry.total) || 0,
     absences: Array.isArray(entry.absences)
       ? entry.absences.filter(date => typeof date === 'string' && /^\d{1,2}\.\d{1,2}\.?$/.test(date)).slice(0, 31)
+      : [],
+    absenceReports: Array.isArray(entry.absenceReports)
+      ? entry.absenceReports.filter(report => report && typeof report.at === 'string' && Array.isArray(report.dates))
+        .map(report => ({
+          at: report.at.slice(0, 40),
+          method: String(report.method || '').slice(0, 20),
+          to: String(report.to || '').slice(0, 120),
+          dates: report.dates.filter(date => typeof date === 'string' && /^\d{1,2}\.\d{1,2}\.?$/.test(date)).slice(0, 31)
+        })).slice(-40)
       : [],
     sends: entry.sends.filter(send => send && typeof send === 'object' && Array.isArray(send.days))
       .map(send => Object.assign({}, send, { total: Number(send.total) || 0, counts: numbers(send.counts) }))
@@ -6598,7 +6623,10 @@ function getDeclaredDays() {
     send.days.forEach(day => {
       const [dd, mm] = String(day.date).split('.').map(Number);
       if (!dd || !mm) return;
-      child.days.set(`${entry.year}-${pad2(mm)}-${pad2(dd)}`, { day, key, sentAt: send.at, absent: isOrderedDay(day) && absences.has(day.date) });
+      const absent = isOrderedDay(day) && absences.has(day.date);
+      child.days.set(`${entry.year}-${pad2(mm)}-${pad2(dd)}`, {
+        day, key, entry, sentAt: send.at, absent, report: absent ? findAbsenceReport(entry, day.date) : null
+      });
     });
   });
   return [...children.values()];
@@ -6632,12 +6660,18 @@ function renderCheatSheet(now = new Date()) {
         return `<li class="${classes}"><div class="cheat-date"><strong>${label}</strong></div>
           <div class="cheat-body"><span class="cheat-status s-unknown">Brak w deklaracji</span></div></li>`;
       }
-      const status = item.absent ? { cls: 's-absent', text: 'Nieobecność' } : describeCheatDay(item.day);
+      const status = item.absent
+        ? { cls: 's-absent', text: item.report ? `Odwołany e-mailem ${formatDateTime(item.report.at).slice(0, 5)}` : 'Nieobecność' }
+        : describeCheatDay(item.day);
+      const cancel = !item.absent && canStillCancel(item.entry, item.day, now)
+        ? `<button type="button" class="btn btn-soft btn-sm" data-cheat-cancel="${escapeHtml(child.name)}" data-day="${iso}">Odwołaj obiad</button>`
+        : '';
       const absence = isOrderedDay(item.day) ? `
+          <div class="cheat-actions">${cancel}
           <label class="cheat-absence">
             <input type="checkbox" class="form-check-input" data-cheat-absence data-key="${escapeHtml(item.key)}" data-date="${escapeHtml(item.day.date)}" ${item.absent ? 'checked' : ''}>
             Zgłoszono nieobecność
-          </label>` : '';
+          </label></div>` : '';
       const dishes = [];
       if (!item.day.noLunch && item.day.first && item.day.soup) dishes.push(`<li><b>Zupa:</b> ${escapeHtml(item.day.soup)}</li>`);
       if (!item.day.noLunch && item.day.second && item.day.main) dishes.push(`<li><b>Drugie:</b> ${escapeHtml(item.day.main)}</li>`);
@@ -6648,6 +6682,7 @@ function renderCheatSheet(now = new Date()) {
     }).join('');
 
     const who = child.name ? `${escapeHtml(child.name)} · ` : '';
+    const canCancel = [...child.days.values()].some(item => !item.absent && canStillCancel(item.entry, item.day, now));
     return `<div class="cheat-card">
       <header class="cheat-head">
         <div>
@@ -6655,7 +6690,10 @@ function renderCheatSheet(now = new Date()) {
           <h2 class="cheat-title">${next ? 'Przyszły tydzień' : 'Ten tydzień'}: ${formatCheatWeek(days)}</h2>
           <p class="cheat-sub">${who}deklaracja wysłana ${formatDateTime(latest.sentAt)}</p>
         </div>
-        <button type="button" class="btn btn-soft btn-sm" data-cheat-open="${escapeHtml(latest.key)}">Cały miesiąc</button>
+        <div class="cheat-head-actions">
+          ${canCancel ? `<button type="button" class="btn btn-primary btn-sm" data-cheat-cancel="${escapeHtml(child.name)}">Odwołaj obiad</button>` : ''}
+          <button type="button" class="btn btn-soft btn-sm" data-cheat-open="${escapeHtml(latest.key)}">Cały miesiąc</button>
+        </div>
       </header>
       <ol class="cheat-days">${items}</ol>
     </div>`;
@@ -6691,6 +6729,11 @@ function initCheatSheet() {
   const box = document.getElementById('cheatSheet');
   if (!box) return;
   box.addEventListener('click', event => {
+    const cancel = event.target.closest('[data-cheat-cancel]');
+    if (cancel) {
+      openAbsenceDialog(cancel.dataset.cheatCancel, cancel.dataset.day || '');
+      return;
+    }
     const button = event.target.closest('[data-cheat-open]');
     if (!button) return;
     countUsage('sciagawka_miesiac');
@@ -6708,6 +6751,7 @@ function initExtraFeatures() {
   initReminders();
   initInstallApp();
   initCheatSheet();
+  initAccount();
   initPrivacyLink();
 }
 
@@ -6722,6 +6766,1053 @@ function initPrivacyLink() {
   };
   open();
   window.addEventListener('hashchange', open);
+}
+
+// ============================================
+// CZĘŚĆ 22: ODWOŁANIE OBIADU (NIEOBECNOŚĆ DZIECKA)
+// ============================================
+// Zasady z deklaracji: nieobecność zgłasza się e-mailem do szkoły, najpóźniej do 8:00
+// w dniu obiadu (po 8:00 zgłoszenie nie jest uwzględniane), a szkoła odlicza zgłoszone
+// obiady przy wpłacie w następnym miesiącu. Rodzic zaznacza dni z wysłanej deklaracji,
+// strona wysyła gotowy e-mail z jego Gmaila (albo otwiera program pocztowy), zaznacza
+// nieobecność i sama dolicza obiady do odliczenia (CZĘŚĆ 15).
+
+const ABSENCE_DEADLINE_HOUR = 8;
+const ABSENCE_DIALOG = 'absenceSend';
+const ABSENCE_DAYS_SHOWN = 15;
+const ABSENCE_MAX_REPORTS = 40;
+const CHEAT_WEEKDAY_LABEL = ['Nd', 'Pn', 'Wt', 'Śr', 'Czw', 'Pt', 'Sb'];
+let absenceSendRun = 0;
+
+function normalizeChildName(name) {
+  return String(name || '').toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+// Data obiadu z pozycji miesiąca ("18.12" w deklaracji na grudzień 2026)
+function getDeclarationDayDate(entry, day) {
+  const [dd, mm] = String(day && day.date).split('.').map(Number);
+  if (!dd || !mm || !entry.year) return null;
+  return new Date(entry.year, mm - 1, dd);
+}
+
+function getAbsenceDeadline(date) {
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate(), ABSENCE_DEADLINE_HOUR, 0);
+}
+
+function canStillCancel(entry, day, now = new Date()) {
+  const date = isOrderedDay(day) ? getDeclarationDayDate(entry, day) : null;
+  return !!date && now < getAbsenceDeadline(date);
+}
+
+// Ostatnie zgłoszenie e-mailem, w którym był ten dzień
+function findAbsenceReport(entry, date) {
+  const reports = Array.isArray(entry.absenceReports) ? entry.absenceReports : [];
+  for (let i = reports.length - 1; i >= 0; i--) {
+    if (Array.isArray(reports[i].dates) && reports[i].dates.includes(date)) return reports[i];
+  }
+  return null;
+}
+
+// Zamówione dni z wysłanych deklaracji dziecka, które jeszcze da się odwołać
+function getUpcomingLunches(childName, now = new Date()) {
+  const wanted = normalizeChildName(childName);
+  const days = [];
+  Object.entries(loadDeclarations()).forEach(([key, entry]) => {
+    if (normalizeChildName(entry.child && entry.child.name) !== wanted) return;
+    const send = entry.sends && entry.sends[entry.sends.length - 1];
+    if (!send || !Array.isArray(send.days)) return;
+    const absent = new Set(Array.isArray(entry.absences) ? entry.absences : []);
+    send.days.forEach(day => {
+      if (!canStillCancel(entry, day, now)) return;
+      days.push({
+        id: `${key}#${day.date}`,
+        key,
+        entry,
+        day,
+        date: getDeclarationDayDate(entry, day),
+        absent: absent.has(day.date),
+        report: findAbsenceReport(entry, day.date),
+        price: getDayPrice(day, entry.prices)
+      });
+    });
+  });
+  return days.sort((a, b) => a.date - b.date);
+}
+
+function describeOrderedLunch(day) {
+  if (day.first && day.second) return 'zupa i drugie danie';
+  return day.first ? 'tylko zupa' : 'tylko drugie danie';
+}
+
+function formatLunchDay(date) {
+  return `${WEEKDAY_FULL[date.getDay()].toLowerCase()} ${formatDayMonth(date)}.${date.getFullYear()}`;
+}
+
+// Gotowy e-mail do szkoły: kto, które dni, prośba o odliczenie
+function buildAbsenceMail(child, items) {
+  const who = [child.name, child.cls ? `klasa ${child.cls}` : ''].filter(Boolean).join(', ');
+  const many = items.length > 1;
+  return {
+    to: SCHOOL_EMAIL,
+    subject: `Nieobecność na obiedzie - ${child.name} - ${items.map(item => formatDayMonth(item.date)).join(', ')}`,
+    body: `Dzień dobry,\n\nzgłaszam nieobecność dziecka na obiedzie: ${who}.\n\n` +
+      `${many ? 'Dni' : 'Dzień'}:\n${items.map(item => `- ${formatLunchDay(item.date)} (${describeOrderedLunch(item.day)})`).join('\n')}\n\n` +
+      `Proszę o odwołanie ${many ? 'obiadów i odliczenie ich' : 'obiadu i odliczenie go'} przy płatności w następnym miesiącu.\n\nPozdrawiam`
+  };
+}
+
+// "23,50 zł przy wpłacie za styczeń" (dni z dwóch miesięcy: dwie kwoty)
+function describeAbsenceDeduction(items) {
+  const byMonth = new Map();
+  items.forEach(item => {
+    const name = DECLARATION_MONTHS[getDeductionPeriod(item.entry).month].toLowerCase();
+    byMonth.set(name, (byMonth.get(name) || 0) + item.price);
+  });
+  return [...byMonth].map(([name, sum]) => `${formatMoney(Math.round(sum * 100) / 100)} przy wpłacie za ${name}`).join(', ');
+}
+
+// Wiadomość bez załącznika (Gmail API)
+function buildPlainMime(message) {
+  return [
+    'To: ' + message.to,
+    'Subject: ' + encodeMailHeader(message.subject),
+    'MIME-Version: 1.0',
+    'Content-Type: text/plain; charset="UTF-8"',
+    'Content-Transfer-Encoding: base64',
+    '',
+    wrapBase64(utf8ToBase64(message.body.replace(/\r?\n/g, '\r\n'))),
+    ''
+  ].join('\r\n');
+}
+
+// Zapis zgłoszenia: nieobecność w pozycjach miesięcy i historia wysłanych e-maili
+function recordAbsenceReport(items, method, to) {
+  const entries = loadDeclarations();
+  const at = new Date().toISOString();
+  const byKey = new Map();
+  items.forEach(item => byKey.set(item.key, (byKey.get(item.key) || []).concat(item.day.date)));
+  byKey.forEach((dates, key) => {
+    const entry = entries[key];
+    if (!entry) return;
+    const marked = new Set(Array.isArray(entry.absences) ? entry.absences : []);
+    dates.forEach(date => marked.add(date));
+    entry.absences = [...marked].sort((a, b) => parseInt(a, 10) - parseInt(b, 10));
+    entry.absenceReports = (Array.isArray(entry.absenceReports) ? entry.absenceReports : [])
+      .concat({ at, method, to, dates }).slice(-ABSENCE_MAX_REPORTS);
+    entry.updatedAt = at;
+  });
+  storeDeclarations(entries);
+  countUsage(method === 'gmail' ? 'odwolanie_gmail' : 'odwolanie_poczta');
+  renderDeclarationArchive();
+  renderCheatSheet();
+  updatePaymentDeduction();
+}
+
+function absenceDayHtml(item, now, checked) {
+  const today = isoDay(item.date) === isoDay(now);
+  const label = `${CHEAT_WEEKDAY_LABEL[item.date.getDay()]} ${formatDayMonth(item.date)}`;
+  const done = item.absent
+    ? `<span class="absence-badge is-done">${item.report ? `odwołany ${formatDateTime(item.report.at).slice(0, 5)}` : 'nieobecność'}</span>`
+    : (today ? `<span class="absence-badge">dziś do ${ABSENCE_DEADLINE_HOUR}:00</span>` : '');
+  return `
+    <li>
+      <label class="absence-day${item.absent ? ' is-done' : ''}">
+        <input type="checkbox" class="form-check-input" value="${escapeHtml(item.id)}" ${item.absent || checked ? 'checked' : ''} ${item.absent ? 'disabled' : ''}>
+        <span class="absence-day-main"><strong>${label}</strong><small>${describeOrderedLunch(item.day)} · ${formatMoney(item.price)}</small></span>
+        ${done}
+      </label>
+    </li>`;
+}
+
+function openAbsenceDialog(childName, preselectDay) {
+  countUsage('odwolanie_okno');
+  const now = new Date();
+  const items = getUpcomingLunches(childName, now);
+  const open = items.filter(item => !item.absent);
+  if (!open.length) {
+    showSimpleToast(items.length
+      ? 'Wszystkie najbliższe obiady są już odwołane'
+      : `Nie ma obiadów, które da się jeszcze odwołać. Obiad odwołuje się najpóźniej do ${ABSENCE_DEADLINE_HOUR}:00 w dniu obiadu.`, 'info');
+    return;
+  }
+  const first = (preselectDay && open.find(item => isoDay(item.date) === preselectDay)) || open[0];
+  const shown = items.slice(0, ABSENCE_DAYS_SHOWN);
+  if (!shown.includes(first)) shown.push(first);
+
+  // Imię z deklaracji; bez niego szkoła nie wie, kogo dotyczy zgłoszenie
+  const latest = items.reduce((a, b) => (String(b.entry.updatedAt) > String(a.entry.updatedAt) ? b : a)).entry;
+  const formChild = getDeclarationChild();
+  const child = { name: (latest.child && latest.child.name) || '', cls: (latest.child && latest.child.cls) || '' };
+  const askName = !child.name;
+  const gmail = isGmailSendEnabled();
+  const account = getGmailAccount();
+
+  const html = `
+    <h3 class="app-dialog-title">Odwołaj obiad</h3>
+    <p class="absence-intro">E-mail do szkoły (${escapeHtml(SCHOOL_EMAIL)}). Obiad odwołasz najpóźniej do ${ABSENCE_DEADLINE_HOUR}:00 w dniu obiadu, szkoła odliczy go przy wpłacie w następnym miesiącu.</p>
+    ${askName ? `
+    <div class="absence-child">
+      <label>Imię i nazwisko dziecka<input type="text" class="form-control" id="absenceChildName" value="${escapeHtml(formChild.name)}" autocomplete="off"></label>
+      <label>Klasa<input type="text" class="form-control" id="absenceChildClass" value="${escapeHtml(formChild.cls)}" autocomplete="off"></label>
+    </div>` : `<p class="absence-who">${escapeHtml(child.name)}${child.cls ? `, klasa ${escapeHtml(child.cls)}` : ''}</p>`}
+    <ul class="absence-days">${shown.map(item => absenceDayHtml(item, now, item === first)).join('')}</ul>
+    <p class="absence-sum" data-absence-sum></p>
+    <p class="gmail-send-note">${gmail
+      ? (account ? `Wyślemy z Twojego Gmaila (${escapeHtml(account)}), kopia będzie w „Wysłanych”.` : 'Za pierwszym razem Google poprosi o zgodę na wysyłanie e-maili w Twoim imieniu. Strona nie widzi Twojej poczty. Jeśli Google ostrzeże, że aplikacja nie jest zweryfikowana, kliknij „Zaawansowane” i przejdź dalej.')
+      : 'Otworzy się Twój program pocztowy z gotową wiadomością.'}</p>
+    <p class="gmail-send-status" data-gmail-status role="status" aria-live="polite"></p>
+    <div class="app-dialog-actions">
+      ${gmail ? '<button type="button" class="btn btn-primary" data-action="send" disabled><svg class="icon"><use href="#i-mail"/></svg>Wyślij z Gmaila</button>' : ''}
+      <button type="button" class="btn ${gmail ? 'btn-soft' : 'btn-primary'}" data-action="other">${gmail ? 'Inna poczta' : 'Wyślij e-mail'}</button>
+      <button type="button" class="btn btn-link-muted" data-action="close">Anuluj</button>
+    </div>`;
+
+  const dialog = openAppDialog(ABSENCE_DIALOG, html, action => {
+    if (action !== 'send' && action !== 'other') return false;
+    if (action === 'send' && dialog.querySelector('[data-action="send"]').disabled) return true;
+    const chosen = readAbsenceChoice(dialog, items, child);
+    if (!chosen) return true;
+    if (action === 'send') startAbsenceGmailSend(dialog, chosen.mail, chosen.items);
+    else showAbsenceOtherMail(chosen.mail, chosen.items);
+    return true;
+  }, { sheet: true, label: 'Odwołanie obiadu', onClose: () => { absenceSendRun++; } });
+
+  const updateSum = () => {
+    const picked = pickedAbsenceItems(dialog, items);
+    dialog.querySelector('[data-absence-sum]').textContent = picked.length
+      ? `Do odliczenia: ${describeAbsenceDeduction(picked)}`
+      : '';
+  };
+  dialog.onchange = updateSum;
+  updateSum();
+
+  if (!gmail) return;
+  setGmailDialogState(dialog, { locked: true, message: 'Łączę z Google...' });
+  loadGmailLibrary().then(
+    () => setGmailDialogState(dialog, {}),
+    () => setGmailDialogState(dialog, { locked: true, error: true, message: 'Nie udało się połączyć z Google. Wybierz „Inna poczta”.' })
+  );
+}
+
+function pickedAbsenceItems(dialog, items) {
+  const ids = [...dialog.querySelectorAll('.absence-days input:checked:not(:disabled)')].map(input => input.value);
+  return items.filter(item => ids.includes(item.id));
+}
+
+// Wybrane dni i gotowa wiadomość; null, gdy czegoś brakuje (komunikat w okienku)
+function readAbsenceChoice(dialog, items, child) {
+  const status = message => setGmailDialogState(dialog, { message, error: true });
+  const now = new Date();
+  const picked = pickedAbsenceItems(dialog, items);
+  const late = picked.filter(item => now >= getAbsenceDeadline(item.date));
+  const chosen = picked.filter(item => !late.includes(item));
+  if (late.length) {
+    late.forEach(item => {
+      const input = dialog.querySelector(`.absence-days input[value="${CSS.escape(item.id)}"]`);
+      if (input) { input.checked = false; input.disabled = true; }
+    });
+    status(`Minęła ${ABSENCE_DEADLINE_HOUR}:00: obiadu z ${late.map(item => formatDayMonth(item.date)).join(', ')} nie da się już odwołać.`);
+    return null;
+  }
+  if (!chosen.length) {
+    status('Zaznacz co najmniej jeden dzień.');
+    return null;
+  }
+  const nameInput = dialog.querySelector('#absenceChildName');
+  const who = {
+    name: nameInput ? nameInput.value.trim().replace(/\s+/g, ' ') : child.name,
+    cls: nameInput ? (dialog.querySelector('#absenceChildClass')?.value || '').trim() : child.cls
+  };
+  if (!who.name) {
+    status('Wpisz imię i nazwisko dziecka, żeby szkoła wiedziała, kogo dotyczy zgłoszenie.');
+    nameInput?.focus();
+    return null;
+  }
+  // Imię wpisane w okienku zostaje w formularzu (tylko gdy było puste)
+  if (nameInput && !getDeclarationChild().name) {
+    ['childName', 'childNamePDF'].forEach(id => { const input = document.getElementById(id); if (input) input.value = who.name; });
+    ['childClass', 'childClassPDF'].forEach(id => { const input = document.getElementById(id); if (input && !input.value) input.value = who.cls; });
+    saveData();
+  }
+  return { items: chosen, mail: buildAbsenceMail(who, chosen) };
+}
+
+function startAbsenceGmailSend(dialog, mail, items) {
+  const run = ++absenceSendRun;
+  const cached = hasGmailToken();
+  let tokenPromise;
+  try {
+    tokenPromise = requestGmailToken(false);
+  } catch (error) {
+    tokenPromise = Promise.reject(error);
+  }
+  setGmailDialogState(dialog, { busy: true, message: cached ? 'Wysyłam e-mail do szkoły...' : 'Dokończ w oknie Google...' });
+  (async () => {
+    let token;
+    try {
+      token = await tokenPromise;
+    } catch (error) {
+      if (run === absenceSendRun) handleGmailFailure(dialog, error);
+      return;
+    }
+    if (run !== absenceSendRun || !dialog.isConnected) return;
+    setGmailDialogState(dialog, { busy: true, message: 'Wysyłam e-mail do szkoły...' });
+    const known = getGmailAccount();
+    const accountPromise = known ? Promise.resolve(known) : fetchGmailAccount(token);
+    try {
+      await sendGmailMessage(token, buildPlainMime(mail));
+    } catch (error) {
+      handleGmailFailure(dialog, error);
+      return;
+    }
+    const account = await accountPromise;
+    if (account) setGmailAccount(account);
+    finishAbsence(items, 'gmail', mail.to);
+  })();
+}
+
+function finishAbsence(items, method, to) {
+  recordAbsenceReport(items, method, to);
+  closeAppDialog(ABSENCE_DIALOG);
+  showSimpleToast(`✅ Odwołano: ${items.map(item => formatDayMonth(item.date)).join(', ')}. Do odliczenia: ${describeAbsenceDeduction(items)}.` +
+    (method === 'gmail' ? ' Kopia e-maila jest w „Wysłanych”.' : ''), 'success');
+}
+
+// Inna poczta: gotowa wiadomość w programie pocztowym, a po wysłaniu „Wysłane”
+function showAbsenceOtherMail(mail, items) {
+  openMailtoLink(buildMailtoUrl(mail.to, mail.subject, mail.body));
+  const previous = document.getElementById(ABSENCE_DIALOG);
+  if (previous) previous.onchange = null;
+  const html = `
+    <h3 class="app-dialog-title">Wyślij wiadomość</h3>
+    <p class="absence-intro">Otworzyliśmy gotową wiadomość w programie pocztowym. Po wysłaniu kliknij „Wysłane”: strona zaznaczy nieobecność i doliczy obiad do odliczenia.</p>
+    <dl class="gmail-send-summary">
+      <dt>Do</dt><dd>${escapeHtml(mail.to)}</dd>
+      <dt>Temat</dt><dd>${escapeHtml(mail.subject)}</dd>
+    </dl>
+    <pre class="absence-mail">${escapeHtml(mail.body)}</pre>
+    <p class="gmail-send-status" data-gmail-status role="status" aria-live="polite"></p>
+    <div class="app-dialog-actions">
+      <button type="button" class="btn btn-primary" data-action="sent">Wysłane</button>
+      <button type="button" class="btn btn-soft" data-action="gmail-web">Otwórz w Gmailu</button>
+      <button type="button" class="btn btn-soft" data-action="copy">Kopiuj treść</button>
+      <button type="button" class="btn btn-link-muted" data-action="close">Anuluj</button>
+    </div>`;
+  const dialog = openAppDialog(ABSENCE_DIALOG, html, action => {
+    if (action === 'gmail-web') {
+      openGmailCompose(mail.to, mail.subject, mail.body);
+      return true;
+    }
+    if (action === 'copy') {
+      copyTextQuietly(`${mail.to}\n${mail.subject}\n\n${mail.body}`).then(ok => showSimpleToast(ok ? 'Skopiowano adres, temat i treść' : 'Nie udało się skopiować', ok ? 'success' : 'error'));
+      return true;
+    }
+    if (action !== 'sent') return false;
+    const now = new Date();
+    const late = items.filter(item => now >= getAbsenceDeadline(item.date));
+    const onTime = items.filter(item => !late.includes(item));
+    if (late.length) {
+      showSimpleToast(`Po ${ABSENCE_DEADLINE_HOUR}:00 szkoła nie uwzględnia zgłoszenia: ${late.map(item => formatDayMonth(item.date)).join(', ')} bez odliczenia.`, 'info');
+    }
+    if (onTime.length) finishAbsence(onTime, 'poczta', mail.to);
+    return false;
+  }, { sheet: true, label: 'Wysłanie odwołania obiadu' });
+  return dialog;
+}
+
+// ============================================
+// CZĘŚĆ 23: KONTO GOOGLE (TE SAME DANE NA KAŻDYM URZĄDZENIU)
+// ============================================
+// Logowanie jest dobrowolne: bez niego wszystko zostaje w tej przeglądarce, jak dotąd.
+// Po zalogowaniu te same dane co w kopii w pliku (wybory, dane dziecka, Moje deklaracje
+// z nieobecnościami i odwołaniami, lista „nie je”, podpis) zapisują się w ukrytym folderze
+// tej strony na Dysku Google rodzica (zakres drive.appdata: strona widzi tylko swój plik,
+// nie resztę Dysku). Serwer strony tych danych nie dostaje. Ta sama zgoda obejmuje
+// wysyłanie e-maili z Gmaila (odwołania obiadów i deklaracje jednym kliknięciem).
+// Klucz od Google jest ważny około godziny i jest tylko w pamięci karty: przy kolejnej
+// wizycie wystarczy kliknąć „Synchronizuj”. Zmiany zrobione, gdy klucz jest ważny,
+// trafiają na konto same kilka sekund później.
+// Scalanie: Moje deklaracje pozycja po pozycji (wygrywa nowsza zmiana, usunięte zostają
+// usunięte), reszta klucz po kluczu według czasu ostatniej zmiany. Przy pierwszym
+// logowaniu na urządzeniu wygrywa to, co już jest na koncie.
+
+const ACCOUNT_SYNC = {
+  // Projekt Google Cloud „Obiady”: Google Drive API włączone, zakres drive.appdata dodany (17.12.2026)
+  enabled: true,
+  scope: 'https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/gmail.send email',
+  driveScope: 'https://www.googleapis.com/auth/drive.appdata',
+  files: 'https://www.googleapis.com/drive/v3/files',
+  upload: 'https://www.googleapis.com/upload/drive/v3/files',
+  fileName: 'obiady-dane.json',
+  accountKey: 'obiady_sync_account',
+  metaKey: 'obiady_sync_meta',
+  delay: 3000,
+  keepDays: 400
+};
+const ACCOUNT_DIALOG = 'accountSync';
+let accountTokenClient = null;
+let accountAuth = null;      // { token, expiresAt }
+let accountWaiter = null;
+let syncApplying = false;    // zapis danych z konta: bez zapamiętywania jako zmiana
+let syncTimer = null;
+let syncRunning = null;
+let syncAgain = false;
+let syncStatus = { state: 'idle', message: '' };
+
+function getSyncAccount() {
+  try {
+    return localStorage.getItem(ACCOUNT_SYNC.accountKey) || '';
+  } catch (error) {
+    return '';
+  }
+}
+
+function plainObject(value) {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+}
+
+function stringMap(value) {
+  const out = {};
+  Object.entries(plainObject(value)).forEach(([key, stamp]) => { if (typeof stamp === 'string') out[key] = stamp; });
+  return out;
+}
+
+function loadSyncMeta() {
+  let meta = {};
+  try {
+    meta = plainObject(JSON.parse(localStorage.getItem(ACCOUNT_SYNC.metaKey) || '{}'));
+  } catch (error) {
+    meta = {};
+  }
+  return {
+    stamps: stringMap(meta.stamps),
+    deleted: stringMap(meta.deleted),
+    deletedEntries: stringMap(meta.deletedEntries),
+    lastSync: typeof meta.lastSync === 'string' ? meta.lastSync : '',
+    fileId: typeof meta.fileId === 'string' ? meta.fileId : '',
+    pending: !!meta.pending
+  };
+}
+
+function saveSyncMeta(meta) {
+  try {
+    localStorage.setItem(ACCOUNT_SYNC.metaKey, JSON.stringify(meta));
+  } catch (error) {
+    console.warn('Nie udało się zapisać stanu synchronizacji:', error);
+  }
+}
+
+// Zmiana danych z kopii (tylko po zalogowaniu): czas zmiany i synchronizacja za chwilę
+function noteSyncChange(key, removed) {
+  if (syncApplying || !getSyncAccount()) return;
+  const meta = loadSyncMeta();
+  const now = new Date().toISOString();
+  if (removed) {
+    delete meta.stamps[key];
+    meta.deleted[key] = now;
+  } else {
+    meta.stamps[key] = now;
+    delete meta.deleted[key];
+  }
+  meta.pending = true;
+  saveSyncMeta(meta);
+  scheduleSync();
+}
+
+// Usunięta pozycja Moich deklaracji nie wraca z konta ani z innego urządzenia
+function noteEntryDeleted(key) {
+  if (!getSyncAccount()) return;
+  const meta = loadSyncMeta();
+  meta.deletedEntries[key] = new Date().toISOString();
+  saveSyncMeta(meta);
+}
+
+// Zapisy do localStorage zostają takie same; dla danych z kopii dochodzi tylko czas zmiany
+(function trackSyncedStorage() {
+  let local = null;
+  try {
+    local = window.localStorage;
+  } catch (error) {
+    return;
+  }
+  if (!local || !window.Storage) return;
+  const proto = Storage.prototype;
+  const setItem = proto.setItem;
+  const removeItem = proto.removeItem;
+  const getItem = proto.getItem;
+  const note = (key, removed) => {
+    try {
+      noteSyncChange(key, removed);
+    } catch (error) {
+      console.warn('Synchronizacja: nie udało się zapamiętać zmiany', error);
+    }
+  };
+  proto.setItem = function (key, value) {
+    if (this !== local) return setItem.call(this, key, value);
+    const name = String(key);
+    const watched = isBackupKey(name);
+    const before = watched ? getItem.call(this, name) : null;
+    const result = setItem.call(this, name, value);
+    if (watched && before !== String(value)) note(name, false);
+    return result;
+  };
+  proto.removeItem = function (key) {
+    if (this !== local) return removeItem.call(this, key);
+    const name = String(key);
+    const watched = isBackupKey(name) && getItem.call(this, name) !== null;
+    const result = removeItem.call(this, name);
+    if (watched) note(name, true);
+    return result;
+  };
+})();
+
+function hasAccountToken() {
+  return Boolean(accountAuth && accountAuth.expiresAt - 60000 > Date.now());
+}
+
+function loadAccountClient() {
+  return loadGmailLibrary().then(() => {
+    if (!accountTokenClient) {
+      accountTokenClient = google.accounts.oauth2.initTokenClient({
+        client_id: GMAIL_SEND.clientId,
+        scope: ACCOUNT_SYNC.scope,
+        callback: response => settleAccountToken(response, null),
+        error_callback: failure => settleAccountToken(null, failure)
+      });
+    }
+    return accountTokenClient;
+  });
+}
+
+function settleAccountToken(response, failure) {
+  const waiter = accountWaiter;
+  accountWaiter = null;
+  if (!waiter) return;
+  if (failure) {
+    waiter.reject(gmailError(failure.type || 'unknown'));
+  } else if (!response || response.error || !response.access_token) {
+    waiter.reject(gmailError((response && response.error) || 'unknown'));
+  } else if (!google.accounts.oauth2.hasGrantedAllScopes(response, ACCOUNT_SYNC.driveScope)) {
+    waiter.reject(gmailError('no_drive_scope'));
+  } else {
+    accountAuth = {
+      token: response.access_token,
+      expiresAt: Date.now() + (Number(response.expires_in) || 3600) * 1000,
+      canSend: google.accounts.oauth2.hasGrantedAllScopes(response, GMAIL_SEND.sendScope)
+    };
+    waiter.resolve(accountAuth.token);
+  }
+}
+
+// Wywołanie prosto z kliknięcia: później przeglądarka zablokowałaby okno Google
+function requestAccountToken(otherAccount) {
+  if (!otherAccount && hasAccountToken()) return Promise.resolve(accountAuth.token);
+  if (accountWaiter) accountWaiter.reject(gmailError('popup_closed'));
+  const account = otherAccount ? '' : getSyncAccount();
+  const options = { prompt: account ? '' : 'select_account' };
+  if (account) options.login_hint = account;
+  return new Promise((resolve, reject) => {
+    accountWaiter = { resolve, reject };
+    accountTokenClient.requestAccessToken(options);
+  });
+}
+
+// Zgoda z logowania wystarcza też do wysyłki z Gmaila (to samo konto)
+function shareAccountTokenWithGmail(email) {
+  if (!accountAuth || !accountAuth.canSend) return;
+  const gmailAccount = getGmailAccount();
+  if (gmailAccount && gmailAccount !== email) return;
+  gmailAuth = { token: accountAuth.token, expiresAt: accountAuth.expiresAt };
+  setGmailAccount(email);
+}
+
+async function driveRequest(url, options = {}) {
+  if (!hasAccountToken()) throw gmailError('no_token', 401);
+  const response = await fetch(url, Object.assign({}, options, {
+    headers: Object.assign({ Authorization: 'Bearer ' + accountAuth.token }, options.headers || {})
+  }));
+  if (response.ok) return response;
+  let reason = '';
+  try {
+    const data = await response.json();
+    const error = data && data.error;
+    reason = (error && ((error.errors && error.errors[0] && error.errors[0].reason) || error.status)) || '';
+  } catch (e) {
+    // odpowiedź bez szczegółów
+  }
+  if (response.status === 401) accountAuth = null;
+  throw gmailError(reason || 'http', response.status);
+}
+
+async function findSyncFile() {
+  const params = new URLSearchParams({
+    spaces: 'appDataFolder',
+    q: `name = '${ACCOUNT_SYNC.fileName}' and trashed = false`,
+    fields: 'files(id,modifiedTime)',
+    orderBy: 'modifiedTime desc',
+    pageSize: '10'
+  });
+  const data = await (await driveRequest(`${ACCOUNT_SYNC.files}?${params}`)).json();
+  return data && Array.isArray(data.files) && data.files[0] ? data.files[0].id : '';
+}
+
+async function downloadSyncFile(id) {
+  const text = await (await driveRequest(`${ACCOUNT_SYNC.files}/${encodeURIComponent(id)}?alt=media`)).text();
+  try {
+    return JSON.parse(text);
+  } catch (error) {
+    return null;
+  }
+}
+
+async function uploadSyncFile(id, text) {
+  if (id) {
+    await driveRequest(`${ACCOUNT_SYNC.upload}/${encodeURIComponent(id)}?uploadType=media`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json; charset=UTF-8' },
+      body: text
+    });
+    return id;
+  }
+  const boundary = 'obiady_' + Date.now().toString(36) + Math.random().toString(36).slice(2);
+  const metadata = JSON.stringify({ name: ACCOUNT_SYNC.fileName, parents: ['appDataFolder'], mimeType: 'application/json' });
+  const body = `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${metadata}\r\n` +
+    `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${text}\r\n--${boundary}--`;
+  const data = await (await driveRequest(`${ACCOUNT_SYNC.upload}?uploadType=multipart&fields=id`, {
+    method: 'POST',
+    headers: { 'Content-Type': `multipart/related; boundary=${boundary}` },
+    body
+  })).json();
+  return (data && data.id) || '';
+}
+
+function collectSyncData(meta) {
+  const data = {};
+  for (let i = 0; i < localStorage.length; i++) {
+    const key = localStorage.key(i);
+    if (isBackupKey(key)) data[key] = localStorage.getItem(key);
+  }
+  return { data, stamps: meta.stamps, deleted: meta.deleted, deletedEntries: meta.deletedEntries };
+}
+
+// Plik z konta: tylko klucze z kopii i napisy (to samo sprawdzanie co przy wczytaniu kopii)
+function readRemoteSync(remote) {
+  const ok = remote && typeof remote === 'object' && remote.app === BACKUP_APP_ID && remote.data && typeof remote.data === 'object';
+  const data = {};
+  if (ok) {
+    Object.entries(remote.data).forEach(([key, value]) => {
+      if (isBackupKey(key) && typeof value === 'string') data[key] = value;
+    });
+  }
+  return {
+    data,
+    stamps: ok ? stringMap(remote.stamps) : {},
+    deleted: ok ? stringMap(remote.deleted) : {},
+    deletedEntries: ok ? stringMap(remote.deletedEntries) : {}
+  };
+}
+
+function laterStamp(a, b) {
+  return String(a || '') > String(b || '') ? a : (b || a || '');
+}
+
+function parseDeclarationEntries(text) {
+  try {
+    const data = JSON.parse(text || '{}');
+    return data && data.entries && typeof data.entries === 'object' ? data.entries : {};
+  } catch (error) {
+    return {};
+  }
+}
+
+function mergeDeclarationEntries(localText, remoteText, deletedEntries) {
+  const mine = parseDeclarationEntries(localText);
+  const theirs = parseDeclarationEntries(remoteText);
+  const out = {};
+  new Set([...Object.keys(mine), ...Object.keys(theirs)]).forEach(key => {
+    const local = mine[key] || null;
+    const remote = theirs[key] ? cleanImportedDeclaration(theirs[key]) : null;
+    let entry = local || remote;
+    if (local && remote && String(remote.updatedAt || '') > String(local.updatedAt || '')) entry = remote;
+    if (!entry) return;
+    const removed = deletedEntries[key];
+    if (removed && removed >= String(entry.updatedAt || '')) return;
+    out[key] = entry;
+  });
+  return out;
+}
+
+function mergeSyncData(local, remote, firstSync, now = new Date().toISOString()) {
+  const merged = { data: {}, stamps: {}, deleted: {}, deletedEntries: {} };
+  const oldest = new Date(Date.now() - ACCOUNT_SYNC.keepDays * 86400000).toISOString();
+  [local.deletedEntries, remote.deletedEntries].forEach(map => Object.entries(map).forEach(([key, stamp]) => {
+    if (stamp >= oldest) merged.deletedEntries[key] = laterStamp(merged.deletedEntries[key], stamp);
+  }));
+
+  const keys = new Set([...Object.keys(local.data), ...Object.keys(remote.data), ...Object.keys(local.deleted), ...Object.keys(remote.deleted)]);
+  keys.delete(DECLARATIONS_KEY);
+  keys.forEach(key => {
+    const hasLocal = Object.prototype.hasOwnProperty.call(local.data, key);
+    const hasRemote = Object.prototype.hasOwnProperty.call(remote.data, key);
+    const localStamp = local.stamps[key] || '';
+    const remoteStamp = remote.stamps[key] || '';
+    let value;
+    let stamp = '';
+    if (hasLocal && hasRemote) {
+      // Pierwsze logowanie na urządzeniu: wygrywa konto, chyba że tu zmieniono później
+      const remoteWins = firstSync ? remoteStamp >= localStamp : remoteStamp > localStamp;
+      value = remoteWins ? remote.data[key] : local.data[key];
+      stamp = remoteWins ? remoteStamp : localStamp;
+    } else if (hasLocal) {
+      value = local.data[key];
+      stamp = localStamp;
+    } else if (hasRemote) {
+      value = remote.data[key];
+      stamp = remoteStamp;
+    }
+    const removed = laterStamp(local.deleted[key], remote.deleted[key]);
+    if (value !== undefined && !(removed && removed >= stamp)) {
+      merged.data[key] = value;
+      merged.stamps[key] = stamp || now;
+    } else if (removed && removed >= oldest) {
+      merged.deleted[key] = removed;
+    }
+  });
+
+  const hasDeclarations = Object.prototype.hasOwnProperty.call(local.data, DECLARATIONS_KEY) ||
+    Object.prototype.hasOwnProperty.call(remote.data, DECLARATIONS_KEY);
+  if (hasDeclarations) {
+    const entries = mergeDeclarationEntries(local.data[DECLARATIONS_KEY], remote.data[DECLARATIONS_KEY], merged.deletedEntries);
+    merged.data[DECLARATIONS_KEY] = JSON.stringify({ entries });
+    merged.stamps[DECLARATIONS_KEY] = laterStamp(local.stamps[DECLARATIONS_KEY], remote.stamps[DECLARATIONS_KEY]) || now;
+  }
+  return merged;
+}
+
+// Zapis scalonych danych w tej przeglądarce; zwraca klucze, które się zmieniły
+function applySyncData(merged) {
+  const changed = [];
+  syncApplying = true;
+  try {
+    Object.entries(merged.data).forEach(([key, value]) => {
+      if (localStorage.getItem(key) === value) return;
+      try {
+        localStorage.setItem(key, value);
+        changed.push(key);
+      } catch (error) {
+        console.warn('Synchronizacja: nie udało się zapisać', key, error);
+      }
+    });
+    Object.keys(merged.deleted).forEach(key => {
+      if (localStorage.getItem(key) === null) return;
+      localStorage.removeItem(key);
+      changed.push(key);
+    });
+  } finally {
+    syncApplying = false;
+  }
+  return changed;
+}
+
+// Po danych z konta: formularz, tabela, Moje deklaracje, ściągawka i kwoty jak po wczytaniu kopii
+function refreshAfterSync(changed) {
+  const childKeys = [STORAGE_KEYS.childName, STORAGE_KEYS.childClass, STORAGE_KEYS.healthNotes, STORAGE_KEYS.signature];
+  if (changed.includes(STORAGE_KEYS.signature) && signatureCanvas && signatureCtx) {
+    signatureCtx.clearRect(0, 0, signatureCanvas.width, signatureCanvas.height);
+  }
+  if (changed.some(key => childKeys.includes(key))) loadSavedData();
+  renderDeclarationArchive();
+  const monthYear = getMonthYear();
+  if (monthYear && changed.includes(getSelectionsKey(monthYear))) applySelections(loadSelections(monthYear));
+  if (monthYear && changed.some(key => key === FOOD_PREFS_KEY || key.startsWith(FOOD_APPLIED_PREFIX))) reconcileFoodRules(false);
+  renderCheatSheet();
+  updatePaymentDeduction();
+}
+
+function setSyncStatus(state, message = '') {
+  syncStatus = { state, message };
+  updateAccountButton();
+  if (document.getElementById(ACCOUNT_DIALOG)) renderAccountDialog();
+}
+
+async function runSync() {
+  if (syncRunning) {
+    syncAgain = true;
+    return syncRunning;
+  }
+  clearTimeout(syncTimer);
+  syncRunning = (async () => {
+    setSyncStatus('syncing');
+    const startedAt = new Date().toISOString();
+    const meta = loadSyncMeta();
+    let fileId = meta.fileId;
+    let remote = null;
+    if (fileId) {
+      try {
+        remote = await downloadSyncFile(fileId);
+      } catch (error) {
+        if (error.status !== 404) throw error;
+        fileId = '';
+      }
+    }
+    if (!fileId) {
+      fileId = await findSyncFile();
+      if (fileId) remote = await downloadSyncFile(fileId);
+    }
+    const merged = mergeSyncData(collectSyncData(loadSyncMeta()), readRemoteSync(remote), !meta.lastSync);
+    const changed = applySyncData(merged);
+    const payload = JSON.stringify({
+      app: BACKUP_APP_ID, version: 2, savedAt: new Date().toISOString(),
+      data: merged.data, stamps: merged.stamps, deleted: merged.deleted, deletedEntries: merged.deletedEntries
+    });
+    fileId = await uploadSyncFile(fileId, payload);
+
+    // Zmiany zrobione w trakcie synchronizacji czekają na kolejną
+    const fresh = loadSyncMeta();
+    const later = map => Object.entries(map).filter(([, stamp]) => stamp > startedAt);
+    const stamps = Object.assign({}, merged.stamps, Object.fromEntries(later(fresh.stamps)));
+    const deleted = Object.assign({}, merged.deleted, Object.fromEntries(later(fresh.deleted)));
+    const deletedEntries = Object.assign({}, merged.deletedEntries, Object.fromEntries(later(fresh.deletedEntries)));
+    const pending = later(fresh.stamps).length + later(fresh.deleted).length + later(fresh.deletedEntries).length > 0;
+    saveSyncMeta({ stamps, deleted, deletedEntries, lastSync: new Date().toISOString(), fileId, pending });
+    if (changed.length) refreshAfterSync(changed);
+    countUsage('konto_synchronizacja');
+    return changed;
+  })();
+  try {
+    const changed = await syncRunning;
+    setSyncStatus('ok');
+    return changed;
+  } catch (error) {
+    if (error && error.status === 401) accountAuth = null;
+    console.warn('Synchronizacja z kontem Google:', error);
+    setSyncStatus('error', describeAccountError(error));
+    throw error;
+  } finally {
+    syncRunning = null;
+    if (syncAgain) {
+      syncAgain = false;
+      scheduleSync();
+    }
+  }
+}
+
+function scheduleSync() {
+  updateAccountButton();
+  if (!getSyncAccount() || !hasAccountToken()) return;
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(() => { runSync().catch(() => {}); }, ACCOUNT_SYNC.delay);
+}
+
+function describeAccountError(error) {
+  const code = error && error.code;
+  const status = (error && error.status) || 0;
+  if (code === 'popup_failed_to_open') return 'Przeglądarka zablokowała okno Google. Zezwól tej stronie na wyskakujące okna i spróbuj jeszcze raz.';
+  if (code === 'access_denied') return 'Bez zgody w oknie Google nie da się zapisać danych na koncie. Strona dalej działa na tym urządzeniu.';
+  if (code === 'no_drive_scope') return 'W oknie Google zaznacz zgodę na zapis danych tej strony na Dysku Google i spróbuj jeszcze raz.';
+  if (code === 'library') return 'Nie udało się połączyć z Google. Sprawdź internet i spróbuj jeszcze raz.';
+  if (status === 401 || code === 'no_token') return 'Połączenie z kontem Google wygasło. Kliknij „Synchronizuj”.';
+  if (status === 403) return 'Google nie pozwolił zapisać danych na Dysku. Spróbuj później.';
+  if (status === 429 || status >= 500) return 'Dysk Google jest chwilowo zajęty. Spróbuj za chwilę.';
+  return 'Nie udało się zsynchronizować danych. Sprawdź internet i spróbuj jeszcze raz.';
+}
+
+function updateAccountButton() {
+  const button = document.getElementById('accountBtn');
+  if (!button) return;
+  const account = getSyncAccount();
+  const meta = account ? loadSyncMeta() : null;
+  const state = !account ? 'off'
+    : syncStatus.state === 'error' ? 'error'
+    : syncStatus.state === 'syncing' ? 'pending'
+    : meta.pending || !hasAccountToken() ? 'pending'
+    : 'ok';
+  button.classList.toggle('is-linked', !!account);
+  ['ok', 'pending', 'error'].forEach(name => button.classList.toggle('is-' + name, state === name));
+  const label = !account ? 'Konto Google: te same dane na telefonie i komputerze'
+    : state === 'error' ? `Konto Google (${account}): błąd synchronizacji`
+    : state === 'ok' ? `Konto Google (${account}): zsynchronizowano`
+    : `Konto Google (${account}): kliknij, żeby zsynchronizować`;
+  button.title = label;
+  button.setAttribute('aria-label', label);
+}
+
+function setAccountDialogBusy(dialog, busy, message, error) {
+  if (!dialog || !dialog.isConnected) return;
+  dialog.querySelectorAll('[data-action="login"], [data-action="sync"], [data-action="logout"], [data-action="delete"], [data-action="switch"]').forEach(button => {
+    button.disabled = Boolean(busy) || (button.dataset.needsLibrary === '1' && !accountTokenClient);
+  });
+  const status = dialog.querySelector('[data-gmail-status]');
+  if (status) {
+    status.textContent = message || '';
+    status.classList.toggle('is-error', Boolean(error));
+  }
+}
+
+function renderAccountDialog() {
+  const account = getSyncAccount();
+  const meta = account ? loadSyncMeta() : null;
+  const libraryReady = !!accountTokenClient;
+  const lib = libraryReady ? '' : ' disabled data-needs-library="1"';
+  const line = !account ? ''
+    : syncStatus.state === 'syncing' ? 'Synchronizuję...'
+    : meta.pending ? 'Są zmiany, których nie ma jeszcze na koncie.'
+    : meta.lastSync ? `Ostatnia synchronizacja: ${formatDateTime(meta.lastSync, true)}.`
+    : 'Jeszcze nie zsynchronizowano.';
+  const html = account ? `
+    <div class="app-dialog-head">
+      <h3 class="app-dialog-title">Konto Google</h3>
+      <button type="button" class="btn btn-soft btn-sm" data-action="close">Zamknij</button>
+    </div>
+    <p class="account-lead">Zalogowano: ${escapeHtml(account)}</p>
+    <p class="account-sync-line">${escapeHtml(line)}</p>
+    <p class="gmail-send-note">Wybory, dane dziecka, Moje deklaracje, odwołane obiady i kwoty do odliczenia są w ukrytym folderze tej strony na Twoim Dysku Google. Zobaczysz je na każdym urządzeniu po zalogowaniu tym kontem.${hasAccountToken() ? '' : ' Połączenie z Google trwa około godziny, potem kliknij „Synchronizuj”.'}</p>
+    <p class="gmail-send-status${syncStatus.state === 'error' ? ' is-error' : ''}" data-gmail-status role="status" aria-live="polite">${syncStatus.state === 'error' ? escapeHtml(syncStatus.message) : ''}</p>
+    <div class="app-dialog-actions">
+      <button type="button" class="btn btn-primary" data-action="sync"${lib}>Synchronizuj</button>
+      <button type="button" class="btn btn-soft" data-action="logout">Wyloguj</button>
+    </div>
+    <button type="button" class="btn btn-link-muted gmail-send-switch" data-action="delete"${hasAccountToken() ? '' : ' disabled'}>Usuń dane tej strony z konta Google</button>` : `
+    <div class="app-dialog-head">
+      <h3 class="app-dialog-title">Konto Google</h3>
+      <button type="button" class="btn btn-soft btn-sm" data-action="close">Zamknij</button>
+    </div>
+    <p class="account-lead">Bez logowania wszystko działa jak dotąd i zostaje tylko na tym urządzeniu.</p>
+    <p class="gmail-send-note">Po zalogowaniu wybory obiadów, dane dziecka, Moje deklaracje, odwołane obiady i kwoty do odliczenia zapisują się też na Twoim koncie Google, więc zobaczysz je na telefonie i na komputerze.</p>
+    <ul class="account-points">
+      <li>Dane trafiają do ukrytego folderu tej strony na Twoim Dysku Google. Strona nie widzi reszty Dysku, a serwer strony nie dostaje tych danych.</li>
+      <li>Ta sama zgoda pozwala jednym kliknięciem wysyłać z Twojego Gmaila odwołania obiadów i deklaracje. Strona nie czyta Twojej poczty.</li>
+      <li>Google może ostrzec, że aplikacja nie jest zweryfikowana: kliknij „Zaawansowane” i przejdź dalej.</li>
+    </ul>
+    <p class="gmail-send-status" data-gmail-status role="status" aria-live="polite"></p>
+    <div class="app-dialog-actions">
+      <button type="button" class="btn btn-primary" data-action="login"${lib}>Zaloguj przez Google</button>
+    </div>`;
+  const dialog = openAppDialog(ACCOUNT_DIALOG, html, action => {
+    if (action === 'login' || action === 'sync') {
+      startAccountSync(dialog, action === 'login');
+      return true;
+    }
+    if (action === 'logout') {
+      logoutAccount();
+      showSimpleToast('Wylogowano. Dane zostają na tym urządzeniu.', 'success');
+      renderAccountDialog();
+      return true;
+    }
+    if (action === 'delete') {
+      deleteAccountData(dialog);
+      return true;
+    }
+    return false;
+  }, { sheet: true, label: 'Konto Google' });
+  if (!libraryReady) setAccountDialogBusy(dialog, false, syncStatus.state === 'error' ? syncStatus.message : '', syncStatus.state === 'error');
+  return dialog;
+}
+
+function openAccountDialog() {
+  countUsage('konto_okno');
+  const dialog = renderAccountDialog();
+  if (accountTokenClient) return;
+  setAccountDialogBusy(dialog, false, 'Łączę z Google...');
+  loadAccountClient().then(
+    () => { if (document.getElementById(ACCOUNT_DIALOG)) renderAccountDialog(); },
+    () => setAccountDialogBusy(document.getElementById(ACCOUNT_DIALOG), false, describeAccountError(gmailError('library')), true)
+  );
+}
+
+// Logowanie albo „Synchronizuj”: okno Google (jeśli trzeba), potem scalenie z kontem
+function startAccountSync(dialog, login) {
+  let tokenPromise;
+  try {
+    tokenPromise = requestAccountToken(login && !getSyncAccount());
+  } catch (error) {
+    tokenPromise = Promise.reject(error);
+  }
+  setAccountDialogBusy(dialog, true, hasAccountToken() ? 'Synchronizuję...' : 'Dokończ w oknie Google...');
+  (async () => {
+    let token;
+    try {
+      token = await tokenPromise;
+    } catch (error) {
+      if (error && error.code === 'popup_closed') {
+        setAccountDialogBusy(dialog, false, '');
+        return;
+      }
+      setAccountDialogBusy(dialog, false, describeAccountError(error), true);
+      return;
+    }
+    let email = getSyncAccount();
+    if (!email) {
+      email = await fetchGmailAccount(token);
+      if (!email) {
+        accountAuth = null;
+        setAccountDialogBusy(dialog, false, 'Nie udało się odczytać adresu konta Google. Spróbuj jeszcze raz.', true);
+        return;
+      }
+      localStorage.setItem(ACCOUNT_SYNC.accountKey, email);
+      saveSyncMeta({ stamps: {}, deleted: {}, deletedEntries: {}, lastSync: '', fileId: '', pending: false });
+      countUsage('konto_logowanie');
+    }
+    shareAccountTokenWithGmail(email);
+    setAccountDialogBusy(dialog, true, 'Synchronizuję...');
+    try {
+      const changed = await runSync();
+      showSimpleToast(login ? `✅ Zalogowano: ${email}. Dane są zapisane na koncie Google.`
+        : changed.length ? '✅ Zsynchronizowano: pobrano zmiany z konta Google' : '✅ Zsynchronizowano z kontem Google', 'success');
+    } catch (error) {
+      // komunikat jest już w okienku (setSyncStatus)
+    }
+    if (document.getElementById(ACCOUNT_DIALOG)) renderAccountDialog();
+  })();
+}
+
+function logoutAccount() {
+  clearTimeout(syncTimer);
+  accountAuth = null;
+  syncStatus = { state: 'idle', message: '' };
+  try {
+    localStorage.removeItem(ACCOUNT_SYNC.accountKey);
+    localStorage.removeItem(ACCOUNT_SYNC.metaKey);
+  } catch (error) {
+    // nic więcej do zrobienia
+  }
+  updateAccountButton();
+}
+
+async function deleteAccountData(dialog) {
+  if (!hasAccountToken()) return;
+  if (!confirm('Usunąć dane tej strony z konta Google? Na tym urządzeniu zostaną. Jeśli jesteś zalogowany na innym urządzeniu, wyloguj się tam, inaczej zapisze je ponownie.')) return;
+  setAccountDialogBusy(dialog, true, 'Usuwam dane z konta Google...');
+  try {
+    const id = loadSyncMeta().fileId || await findSyncFile();
+    if (id) await driveRequest(`${ACCOUNT_SYNC.files}/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  } catch (error) {
+    if (!error || error.status !== 404) {
+      setAccountDialogBusy(dialog, false, describeAccountError(error), true);
+      return;
+    }
+  }
+  logoutAccount();
+  showSimpleToast('Usunięto dane z konta Google i wylogowano. Na tym urządzeniu wszystko zostało.', 'success');
+  if (document.getElementById(ACCOUNT_DIALOG)) renderAccountDialog();
+}
+
+function initAccount() {
+  const button = document.getElementById('accountBtn');
+  if (!button) return;
+  if (!isGmailSendEnabled() || !ACCOUNT_SYNC.enabled) {
+    button.classList.add('d-none');
+    document.querySelectorAll('[data-account-note]').forEach(note => { note.hidden = true; });
+    return;
+  }
+  button.addEventListener('click', openAccountDialog);
+  // Karta chowana z niezapisanymi zmianami: synchronizacja od razu
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden' && getSyncAccount() && hasAccountToken() && loadSyncMeta().pending) {
+      runSync().catch(() => {});
+    }
+  });
+  updateAccountButton();
 }
 
 // ============================================

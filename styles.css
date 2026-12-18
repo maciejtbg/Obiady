@@ -2739,6 +2739,201 @@ body.dark-theme .gmail-send-status.is-error {
   margin-top: 6px;
 }
 
+/* Odwołanie obiadu (CZĘŚĆ 22) */
+.cheat-head-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.cheat-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  margin-top: 8px;
+}
+
+.cheat-actions .cheat-absence {
+  margin-top: 0;
+}
+
+.archive-report {
+  color: var(--accent);
+  font-weight: 650;
+}
+
+.absence-intro,
+.absence-who {
+  margin: 0 0 10px;
+  color: var(--muted);
+  font-size: 0.88rem;
+}
+
+.absence-who {
+  color: var(--text);
+  font-weight: 700;
+}
+
+.absence-child {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 96px;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.absence-child label {
+  color: var(--muted);
+  font-size: 0.8rem;
+  font-weight: 650;
+}
+
+.absence-child .form-control {
+  margin-top: 4px;
+}
+
+.absence-days {
+  display: grid;
+  gap: 6px;
+  max-height: 42vh;
+  margin: 0 0 10px;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.absence-day {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  cursor: pointer;
+}
+
+.absence-day:has(input:checked:not(:disabled)) {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.absence-day.is-done {
+  opacity: 0.65;
+  cursor: default;
+}
+
+.absence-day .form-check-input {
+  flex-shrink: 0;
+  margin: 0;
+}
+
+.absence-day-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.absence-day-main small {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.absence-badge {
+  flex-shrink: 0;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--primary);
+  color: #fff;
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.absence-badge.is-done {
+  background: var(--muted);
+}
+
+.absence-sum {
+  margin: 0 0 8px;
+  color: var(--primary-strong);
+  font-weight: 750;
+}
+
+.absence-sum:empty {
+  display: none;
+}
+
+.absence-mail {
+  max-height: 30vh;
+  margin: 0 0 10px;
+  padding: 10px 12px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  font-family: inherit;
+  font-size: 0.84rem;
+  white-space: pre-wrap;
+}
+
+/* Konto Google (CZĘŚĆ 23) */
+.account-btn {
+  position: relative;
+}
+
+.account-dot {
+  display: none;
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 10px;
+  height: 10px;
+  border: 2px solid var(--surface);
+  border-radius: 50%;
+  background: var(--muted);
+}
+
+.account-btn.is-linked .account-dot {
+  display: block;
+}
+
+.account-btn.is-ok .account-dot {
+  background: var(--primary);
+}
+
+.account-btn.is-pending .account-dot {
+  background: var(--soup);
+}
+
+.account-btn.is-error .account-dot {
+  background: #d1343a;
+}
+
+.account-lead {
+  margin: 0 0 8px;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.account-sync-line {
+  margin: 0 0 8px;
+  color: var(--muted);
+  font-size: 0.88rem;
+}
+
+.account-points {
+  margin: 10px 0 4px;
+  padding-left: 18px;
+  color: var(--muted);
+  font-size: 0.86rem;
+  line-height: 1.45;
+}
+
+.account-points li + li {
+  margin-top: 4px;
+}
+
 .cheat-dishes {
   margin: 4px 0 0;
   padding: 0;

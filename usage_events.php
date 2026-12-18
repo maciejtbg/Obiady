@@ -37,6 +37,12 @@ return [
     'moje_deklaracje'          => ['Moje deklaracje: podgląd lub ponowne otwarcie', 'deklaracja'],
     'oplacone'                 => ['Moje deklaracje: oznaczenie wpłaty', 'deklaracja'],
     'nieobecnosc'              => ['Zaznaczenie zgłoszonej nieobecności (odliczenie od wpłaty)', 'deklaracja'],
+    'odwolanie_okno'           => ['Odwołanie obiadu: otwarcie okna', 'deklaracja'],
+    'odwolanie_gmail'          => ['Odwołanie obiadu: e-mail wysłany z Gmaila (automatycznie)', 'deklaracja'],
+    'odwolanie_poczta'         => ['Odwołanie obiadu: e-mail z innej poczty (potwierdzony)', 'deklaracja'],
+    'konto_okno'               => ['Konto Google: otwarcie okna', 'inne'],
+    'konto_logowanie'          => ['Konto Google: zalogowanie (zapis danych na Dysku rodzica)', 'inne'],
+    'konto_synchronizacja'     => ['Konto Google: synchronizacja danych', 'inne'],
 
     'przypomnienie_okno'       => ['Przypomnienia: otwarcie okna', 'inne'],
     'przypomnienie_google'     => ['Przypomnienia: Kalendarz Google', 'inne'],
