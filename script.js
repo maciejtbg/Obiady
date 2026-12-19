@@ -952,6 +952,20 @@ function splitAllergenField(text) {
   return { extras: value.replace(/[\s,|;]+$/, ''), codes: '' };
 }
 
+// Tekst dania z jadłospisu bez śladów po wyciętych gramaturach (styczeń 2027: „jogurt naturalny –”,
+// „drobiowy –, ziemniaki”, „ziemniaki –brokuły”); sama kreska (deser „—”) znaczy „nic”
+function tidyDishText(text) {
+  let s = String(text || '').replace(/\s+/g, ' ').trim();
+  if (/^[\s\-–—.]*$/.test(s)) return '';
+  s = s.replace(/\s*[–—-]\s*(?=,)/g, '')
+    .replace(/\s*[–—-]$/, '')
+    .replace(/ [–—-](?=\p{L})/gu, ', ')
+    .replace(/\s+,/g, ',')
+    .replace(/,(?=\p{L})/gu, ', ')
+    .replace(/,{2,}/g, ',');
+  return s.trim();
+}
+
 function parseMenuFromTableData(dane, ctx) {
   const { debugEnabled, debugBox, menuTableBody } = ctx;
 
@@ -978,9 +992,9 @@ function parseMenuFromTableData(dane, ctx) {
 
       const allergenInfo = splitAllergenField(d.alergeny);
       parsedDates[dateKey] = {
-        pierwszeDanie: (d.zupa || '').trim() || null,
-        drugieDanie: (d.drugieDanie || '').trim() || null,
-        deser: (d.deser || '').trim(),
+        pierwszeDanie: tidyDishText(d.zupa) || null,
+        drugieDanie: tidyDishText(d.drugieDanie) || null,
+        deser: tidyDishText(d.deser),
         dodatki: allergenInfo.extras,
         alergeny: allergenInfo.codes
       };
@@ -3216,6 +3230,18 @@ function readDeclarationGrid(table) {
   })).filter(row => row.length);
 }
 
+// Tabela w PDF jak w wypełnionych wzorach szkoły (wrzesień 2026, styczeń 2027): zawsze 5 wierszy,
+// od pierwszego tygodnia z obiadami (tydzień z samym świętem 1 stycznia szkoła pomija),
+// a brakujące wiersze na końcu to same „X”
+const DECLARATION_ROWS = 5;
+function fitDeclarationGrid(grid) {
+  const hasLunch = row => row.some(cell => cell && cell.value !== 'X');
+  const first = grid.findIndex(hasLunch);
+  const rows = first > 0 ? grid.slice(first) : grid.slice();
+  while (rows.length && rows.length < DECLARATION_ROWS) rows.push([null, null, null, null, null]);
+  return rows;
+}
+
 // Cena jak we wzorze: 8,50
 function formatDeclarationPrice(value, fallback) {
   const number = parseFloat(String(value ?? '').replace(',', '.'));
@@ -3315,7 +3341,7 @@ async function createPDFDocument(childName, childClass, monthYear, firstPrice, s
 
   // Tabela: data w lewym górnym rogu komórki, wybór (1, 2, 3) pogrubiony na środku;
   // dzień bez obiadów i dzień spoza miesiąca to samo „X”, jak we wzorze
-  const grid = table ? readDeclarationGrid(table) : [];
+  const grid = fitDeclarationGrid(table ? readDeclarationGrid(table) : []);
   const rowsY = [L.tableTop];
   grid.forEach((row, i) => rowsY.push(rowsY[i] + (L.rowHeights[i] || L.rowHeight)));
   const tableBottom = rowsY[rowsY.length - 1];
