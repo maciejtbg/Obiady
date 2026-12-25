@@ -1315,6 +1315,7 @@ function renderMenuCalendar(parsedDates, monthNumber, monthName, ctx) {
     if (summaryBox) summaryBox.classList.remove('d-none');
     document.getElementById('fridgeCalendarSection')?.classList.remove('d-none');
     document.getElementById('mobileTotalBar')?.classList.remove('d-none');
+    watchMobileBar();
 
     // Przywróć zapisane wybory użytkownika (jeśli istnieją dla tego miesiąca), a gdy
     // przeglądarka ich nie ma, wybory z ostatniej wysłanej deklaracji na ten miesiąc
@@ -1688,6 +1689,17 @@ function attachSelectAllListeners() {
 generateDeclarationBtn.addEventListener('click', generateDeclaration);
 
 // Przycisk "Deklaracja" z dolnego paska na telefonie
+// Dolny pasek prowadzi do deklaracji, więc przy niej znika i nie zasłania pól ani przycisków wysyłki
+function watchMobileBar() {
+  const bar = document.getElementById('mobileTotalBar');
+  const card = document.getElementById('declarationCard');
+  if (!bar || !card || bar.dataset.watched || !('IntersectionObserver' in window)) return;
+  bar.dataset.watched = '1';
+  new IntersectionObserver(entries => {
+    bar.classList.toggle('is-away', entries[entries.length - 1].isIntersecting);
+  }, { rootMargin: '0px 0px -35% 0px' }).observe(card);
+}
+
 function goToDeclaration() {
   generateDeclaration();
   document.getElementById('declarationCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -1997,7 +2009,7 @@ function cleanupAndShowSuccess(copyContainer, selection, showNotification = true
   }
   
   if (showNotification) {
-    showSimpleToast('✅ Tabela skopiowana! Wklej w emailu (Ctrl+V)', 'success');
+    showSimpleToast('✅ Tabela skopiowana! Wklej ją w e-mailu', 'success');
     recordDeclarationSend('kopia');
   }
 }
@@ -2019,252 +2031,257 @@ function hideEmailForm() {
 }
 
 
-window.closeGmailInstructions = function() {
-  const modal = document.getElementById('gmailInstructionsModal');
-  if (modal) modal.remove();
-};
+// -------------------------------------------------------
+// Deklaracja w treści e-maila
+// -------------------------------------------------------
+// Treść ma wyglądać jak deklaracja szkoły, z tabelą. Gmail wysyła ją prosto z konta rodzica
+// (Gmail API, to samo okienko co PDF). Link do innej poczty przenosi tylko zwykły tekst, więc
+// tam deklaracja trafia do schowka, a rodzic wkleja ją w otwartej wiadomości.
 
-window.copyDeclarationHTMLAgain = function() {
-  const htmlContent = localStorage.getItem('declarationHTML');
-  if (htmlContent) {
-    copyRichHTMLToClipboard(htmlContent, function(ok) {
-      showSimpleToast(ok ? '✅ Skopiowano ponownie do schowka!' : '❌ Błąd kopiowania', ok ? 'success' : 'error');
+const MAIL_READY_DIALOG = 'mailReady';
+
+// Deklaracja do treści e-maila: układ, wyróżnienia i pisownia jak we wzorze szkoły i w PDF
+// (createPDFDocument). Style są w elementach, bo poczta gubi blok <style>. Białe tło, żeby
+// w ciemnym motywie poczty czarny tekst i ramki były widoczne.
+function buildDeclarationLetter(data) {
+  const table = data.tableHTML ? new DOMParser().parseFromString(data.tableHTML, 'text/html').querySelector('table') : null;
+  const grid = fitDeclarationGrid(table ? readDeclarationGrid(table) : []);
+  const soup = formatDeclarationPrice(data.firstPrice, 8.5);
+  const main = formatDeclarationPrice(data.secondPrice, 18);
+  const both = formatDeclarationPrice(data.totalPrice, 23.5);
+  const period = String(data.monthYear || '').trim();
+  const split = period.lastIndexOf(' ');
+  const month = (split > 0 ? period.slice(0, split) : period).toUpperCase();
+  const year = split > 0 ? period.slice(split + 1) : '';
+  const name = String(data.childName || '').trim();
+  const cls = String(data.childClass || '').trim();
+  const notes = String(data.healthNotes || '').trim();
+  const school = 'agnieszkakupczyk@katolik.info.pl';
+  const header = ['KARTA ZGŁOSZENIA DZIECKA NA OBIADY', 'w Katolickiej Szkole Podstawowej im. św. Jana Pawła II w Gdyni', `rok szkolny ${getSchoolYear()}`];
+
+  const p = (content, css = '') => `<p style="margin:0 0 8px;${css}">${content}</p>`;
+  const plain = text => `<span style="font-weight:normal">${text}</span>`;
+  const red = text => `<span style="color:#ff0000">${text}</span>`;
+  const dotted = (text, width) => `<span style="display:inline-block;min-width:${width}px;padding:0 6px;border-bottom:1px dotted #000;text-align:center;font-weight:bold">${escapeHtml(text) || '&nbsp;'}</span>`;
+  const li = (content, css = 'font-weight:bold') => `<li style="margin:0 0 6px;${css}">${content}</li>`;
+  const cell = day => day && day.value !== 'X'
+    ? `<td style="width:20%;border:1px solid #000;padding:6px;text-align:left;vertical-align:top">${escapeHtml(day.date)} <b style="padding-left:8px">${escapeHtml(day.value)}</b></td>`
+    : '<td style="width:20%;border:1px solid #000;padding:6px;text-align:center;vertical-align:top">X</td>';
+
+  const html = `<div style="max-width:680px;padding:12px;overflow-wrap:anywhere;background:#fff;color:#000;font-family:'Times New Roman',Times,serif;font-size:16px;line-height:1.4">` +
+    p(header.join('<br>'), 'margin-bottom:24px;text-align:center;font-weight:bold') +
+    p(`Proszę o przyjęcie dziecka ${dotted(name, 180)} klasa ${dotted(cls, 40)}`, 'margin-bottom:16px') +
+    p(`na obiady – <b>${escapeHtml(month)}</b> ${escapeHtml(year)} roku`) +
+    p(`wpisz <b>1</b> – jeśli decydujesz się <b>tylko na zupę cena – ${soup} zł</b>`) +
+    p(`wpisz <b>2</b> – jeśli decydujesz się na <b>drugie danie – ${main} zł</b>`) +
+    p(`wpisz <b>3</b> – jeśli decydujesz się na <b>zupę i drugie danie – ${both} zł</b>`) +
+    (grid.length
+      ? `<table style="width:100%;margin:8px 0;border-collapse:collapse;table-layout:fixed;color:#000;font-family:'Times New Roman',Times,serif;font-size:16px"><tbody>${grid.map(row => `<tr>${[0, 1, 2, 3, 4].map(i => cell(row[i])).join('')}</tr>`).join('')}</tbody></table>`
+      : '') +
+    p('Zobowiązuję się do:', 'margin-bottom:12px') +
+    '<ol style="margin:0 0 20px;padding-left:28px">' +
+    li(`${plain('Regularnego wpłacania należności za obiady z góry')} <u style="background:#ffff00">gotówką</u> ${plain('- za zamówiony okres.')}`) +
+    li(`${plain('Wpłaty przyjmowane będą')} ${red('tylko do 10 dnia')} ${plain('miesiąca za miesiąc bieżący w sekretariacie szkoły.')}`) +
+    li(`${plain('Zgłaszania nieobecności dziecka na obiadach najpóźniej')} do dnia następnego do godz. 8.00 mailem na adres: ${red(school)}`) +
+    li('Po godz. 8.00 zgłoszenia nieobecności nie będą uwzględniane.') +
+    li('Tylko zgłoszone nieobecności będą odliczone przy płatności w następnym miesiącu.') +
+    li(`${plain('Deklaracje należy składać tylko elektronicznie na adres')} ${school}`, 'font-weight:bold;color:#ff0000') +
+    li(`Deklaracje na obiady należy składać do ostatniego dnia każdego miesiąca na kolejny miesiąc.<br>${plain('Bieżący jadłospis jest wywieszany na tablicy ogłoszeń w skrzydle edukacji wczesnoszkolnej')}`) +
+    li(`Ewentualne zalecenia zdrowotne dziecka ${dotted(notes, 120)}`, 'font-weight:normal') +
+    '</ol>' +
+    p(`Gdynia, <b>${getCurrentDate()}</b> r.`, 'margin-bottom:0') +
+    '</div>';
+
+  // Wersja tekstowa dla programów bez formatowania
+  const weekdays = ['pn', 'wt', 'śr', 'cz', 'pt'];
+  const weeks = grid.map(row => row.map((day, i) => day ? `${weekdays[i]} ${day.date}: ${day.value}` : '').filter(Boolean).join('\n')).filter(Boolean);
+  const text = [
+    header.join('\n'),
+    `Proszę o przyjęcie dziecka: ${name}, klasa ${cls}\nna obiady – ${month} ${year} roku\n` +
+      `wpisz 1 – jeśli decydujesz się tylko na zupę cena – ${soup} zł\n` +
+      `wpisz 2 – jeśli decydujesz się na drugie danie – ${main} zł\n` +
+      `wpisz 3 – jeśli decydujesz się na zupę i drugie danie – ${both} zł`,
+    ...weeks,
+    ['Zobowiązuję się do:',
+      '1. Regularnego wpłacania należności za obiady z góry gotówką - za zamówiony okres.',
+      '2. Wpłaty przyjmowane będą tylko do 10 dnia miesiąca za miesiąc bieżący w sekretariacie szkoły.',
+      `3. Zgłaszania nieobecności dziecka na obiadach najpóźniej do dnia następnego do godz. 8.00 mailem na adres: ${school}`,
+      '4. Po godz. 8.00 zgłoszenia nieobecności nie będą uwzględniane.',
+      '5. Tylko zgłoszone nieobecności będą odliczone przy płatności w następnym miesiącu.',
+      `6. Deklaracje należy składać tylko elektronicznie na adres ${school}`,
+      '7. Deklaracje na obiady należy składać do ostatniego dnia każdego miesiąca na kolejny miesiąc. Bieżący jadłospis jest wywieszany na tablicy ogłoszeń w skrzydle edukacji wczesnoszkolnej',
+      `8. Ewentualne zalecenia zdrowotne dziecka: ${notes}`].join('\n'),
+    `Gdynia, ${getCurrentDate()} r.`
+  ].join('\n\n');
+  return { html, text };
+}
+
+// Wspólne dane wysyłki; null, gdy adres odbiorcy jest zły
+function readDeclarationMail() {
+  flushDeclarationRefresh(); // tabela zgodna z ostatnimi zmianami
+  const to = getDeclarationRecipient();
+  if (!to.split(/[,;\s]+/).filter(Boolean).every(isMailAddress)) {
+    showSimpleToast(`❌ Adres odbiorcy „${to}” wygląda na niepełny`, 'error');
+    document.getElementById('emailTo').focus();
+    return null;
+  }
+  const childName = document.getElementById('childName').value.trim();
+  const letter = getDeclarationLetter();
+  return {
+    to,
+    childName,
+    childClass: document.getElementById('childClass').value.trim(),
+    subject: `Deklaracja obiadowa - ${childName || 'Dziecko'} - ${getMonthYear()}`,
+    text: letter.text,
+    html: letter.html
+  };
+}
+
+function isPhoneLayout() {
+  return window.matchMedia('(max-width: 768px)').matches;
+}
+
+function sendViaGmail() {
+  const mail = readDeclarationMail();
+  if (!mail) return;
+  if (isGmailSendEnabled()) openGmailSendDialog(false, null, mail);
+  else openPasteMail(isPhoneLayout() ? 'telefon' : 'gmail', mail);
+}
+
+function sendViaOutlook() {
+  const mail = readDeclarationMail();
+  if (mail) openPasteMail('outlook', mail);
+}
+
+// Program pocztowy na komputerze albo aplikacja poczty na telefonie
+function sendViaLocalClient() {
+  const mail = readDeclarationMail();
+  if (mail) openPasteMail(isPhoneLayout() ? 'telefon' : 'local', mail);
+}
+
+// Inna poczta: deklaracja z tabelą do schowka, nowa wiadomość z adresem i tematem, a w treści
+// „Wklej”. Pusta treść jest celowa: wpisany tekst nie miałby tabeli.
+function openPasteMail(client, mail) {
+  const names = { gmail: 'Gmaila', outlook: 'Outlooka', local: 'program pocztowy', telefon: 'pocztę' };
+  const openLabel = `Skopiuj i otwórz ${names[client]}`;
+  let copied = false;
+  let recorded = false;
+  const html = `
+    <h3 class="app-dialog-title">Wklej deklarację do wiadomości</h3>
+    <ol class="paste-steps">
+      <li>Kliknij „${openLabel}”. Adres i temat wpiszą się same.</li>
+      <li>${client === 'telefon'
+        ? 'W wiadomości przytrzymaj palec na pustej treści i wybierz „Wklej”.'
+        : 'W wiadomości kliknij pustą treść i naciśnij Ctrl+V.'}</li>
+      <li>Sprawdź, czy widać tabelę, i wyślij.</li>
+    </ol>
+    <dl class="gmail-send-summary">
+      <dt>Do</dt><dd>${escapeHtml(mail.to)}</dd>
+      <dt>Temat</dt><dd>${escapeHtml(mail.subject)}</dd>
+    </dl>
+    <div class="mail-preview" tabindex="0" aria-label="Podgląd deklaracji">${mail.html}</div>
+    <p class="gmail-send-status" data-mail-status role="status" aria-live="polite"></p>
+    <div class="app-dialog-actions">
+      <button type="button" class="btn btn-primary" data-action="open"><svg class="icon"><use href="#i-mail"/></svg><span>${openLabel}</span></button>
+      <button type="button" class="btn btn-link-muted" data-action="close">Zamknij</button>
+    </div>`;
+  const dialog = openAppDialog(MAIL_READY_DIALOG, html, action => {
+    if (action !== 'open') return false;
+    if (copied) openMail(); // od razu po kliknięciu, żeby przeglądarka nie zablokowała karty
+    else copyDeclarationLetter(mail, ok => {
+      copied = ok;
+      if (ok) openMail();
+      else setStatus('Nie udało się skopiować deklaracji. Wyślij ją z Gmaila albo jako PDF.', true);
     });
-  } else {
-    showSimpleToast('❌ Brak zapisanej deklaracji', 'error');
-  }
-};
+    return true;
+  }, { sheet: true, label: 'Deklaracja do wklejenia w wiadomości' });
 
-// -------------------------------------------------------
-// PODGLĄD DEKLARACJI - panel do skopiowania jednym kliknięciem
-// -------------------------------------------------------
-
-function showEmailPreviewPanel(htmlContent, emailTo, subject, clientType) {
-  const old = document.getElementById('emailPreviewPanel');
-  if (old) old.remove();
-
-  const panel = document.createElement('div');
-  panel.id = 'emailPreviewPanel';
-  panel.style.cssText = `
-    position: fixed;
-    inset: 0;
-    background: rgba(0,0,0,0.75);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    z-index: 99999;
-    padding: 16px;
-  `;
-
-  const bodyMatch = htmlContent.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
-  const bodyInner = bodyMatch ? bodyMatch[1] : htmlContent;
-
-  const clientLabel = clientType === 'gmail' ? 'Gmail' : clientType === 'outlook' ? 'Outlook' : 'pocztę';
-  const clientIcon  = clientType === 'gmail' ? '📧' : clientType === 'outlook' ? '📨' : '💻';
-
-  panel.innerHTML = `
-    <div style="
-      background:#fff; border-radius:12px; max-width:720px; width:100%;
-      max-height:90vh; display:flex; flex-direction:column;
-      box-shadow:0 8px 40px rgba(0,0,0,0.4); overflow:hidden;
-    ">
-      <div style="
-        background:#2c3e50; color:#fff; padding:16px 20px;
-        display:flex; align-items:center; justify-content:space-between; flex-shrink:0;
-      ">
-        <div>
-          <strong style="font-size:15px;">📧 Gotowa deklaracja do wysłania</strong><br>
-          <small style="opacity:0.8;">Kliknij niebieski przycisk poniżej, a następnie otwórz ${clientLabel} i wklej (Ctrl+V / Cmd+V)</small>
-        </div>
-        <button onclick="document.getElementById('emailPreviewPanel').remove()" style="
-          background:none; border:none; color:#fff; font-size:22px; cursor:pointer; padding:0 4px; line-height:1;
-        ">✕</button>
-      </div>
-
-      <div style="
-        padding:12px 20px; background:#f8f9fa; border-bottom:1px solid #dee2e6;
-        display:flex; gap:10px; flex-wrap:wrap; flex-shrink:0; align-items:center;
-      ">
-        <button id="copyRichBtn" onclick="doRichCopyAndOpen('${clientType}','${encodeURIComponent(emailTo)}','${encodeURIComponent(subject)}')" style="
-          background:#3498db; color:#fff; border:none; padding:10px 20px;
-          border-radius:6px; cursor:pointer; font-size:14px; font-weight:bold;
-          display:flex; align-items:center; gap:8px;
-        ">
-          <span>📋</span><span id="copyBtnLabel">1. Kopiuj deklarację</span>
-        </button>
-        <div id="copyStatus" style="color:#28a745; font-weight:bold; display:none;">✅ Skopiowano!</div>
-        <div style="color:#6c757d; font-size:13px; flex:1; min-width:180px;">
-          Po skopiowaniu otwórz ${clientLabel}, utwórz nową wiadomość i wklej (Ctrl+V / Cmd+V).
-        </div>
-        <button id="openClientBtn" onclick="openEmailClient('${clientType}','${encodeURIComponent(emailTo)}','${encodeURIComponent(subject)}')" style="
-          background:#28a745; color:#fff; border:none; padding:10px 20px;
-          border-radius:6px; cursor:pointer; font-size:14px; font-weight:bold;
-          display:none; align-items:center; gap:8px;
-        ">
-          <span>${clientIcon}</span><span>2. Otwórz ${clientLabel}</span>
-        </button>
-      </div>
-
-      <div style="flex:1; overflow-y:auto; padding:20px; background:#fff;">
-        <div style="
-          font-family:'Times New Roman',Times,serif; font-size:12pt;
-          line-height:1.5; color:#000; user-select:text;
-        ">${bodyInner}</div>
-      </div>
-    </div>
-  `;
-
-  document.body.appendChild(panel);
-  localStorage.setItem('declarationHTML', htmlContent);
-  window._pendingEmailHTML = htmlContent;
-}
-
-window.doRichCopyAndOpen = function(clientType, emailToEncoded, subjectEncoded) {
-  const htmlContent = window._pendingEmailHTML || localStorage.getItem('declarationHTML') || '';
-  if (!htmlContent) {
-    showSimpleToast('❌ Brak treści do skopiowania', 'error');
-    return;
+  function setStatus(message, error = false) {
+    const status = dialog.querySelector('[data-mail-status]');
+    status.textContent = message;
+    status.classList.toggle('is-error', error);
   }
 
-  copyRichHTMLToClipboard(htmlContent, function(ok) {
-    const btn = document.getElementById('copyRichBtn');
-    const label = document.getElementById('copyBtnLabel');
-    const status = document.getElementById('copyStatus');
-    const openBtn = document.getElementById('openClientBtn');
-
-    if (ok) {
-      if (btn) btn.style.background = '#28a745';
-      if (label) label.textContent = 'Skopiowano!';
-      if (status) status.style.display = 'block';
-      if (openBtn) openBtn.style.display = 'flex';
-      showSimpleToast('✅ Deklaracja skopiowana jako sformatowana tabela! Wklej ją w emailu (Ctrl+V).', 'success');
-    } else {
-      showSimpleToast('❌ Błąd kopiowania — zaznacz tekst w podglądzie ręcznie i skopiuj (Ctrl+C)', 'error');
+  function openMail() {
+    if (!dialog.isConnected) return;
+    dialog.querySelector('[data-action="open"] span').textContent = 'Otwórz jeszcze raz';
+    if (client === 'local' || client === 'telefon') openMailtoLink(buildMailtoUrl(mail.to, mail.subject, ''));
+    else {
+      const tab = client === 'outlook'
+        ? window.open('https://outlook.live.com/mail/0/deeplink/compose' +
+          `?to=${encodeURIComponent(mail.to)}&subject=${encodeURIComponent(mail.subject)}`, '_blank')
+        : openGmailCompose(mail.to, mail.subject, '');
+      if (!tab) {
+        setStatus('Deklaracja jest skopiowana, ale przeglądarka zablokowała nową kartę. Kliknij „Otwórz jeszcze raz”.', true);
+        return;
+      }
     }
-  });
-};
-
-window.openEmailClient = function(clientType, emailToEncoded, subjectEncoded) {
-  const emailTo = decodeURIComponent(emailToEncoded);
-  const subject = decodeURIComponent(subjectEncoded);
-  if (clientType === 'gmail') {
-    window.open(`https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(emailTo)}&su=${encodeURIComponent(subject)}`, '_blank');
-  } else if (clientType === 'outlook') {
-    window.open(`https://outlook.live.com/mail/0/deeplink/compose?to=${encodeURIComponent(emailTo)}&subject=${encodeURIComponent(subject)}`, '_blank');
-  } else {
-    window.location.href = `mailto:${encodeURIComponent(emailTo)}?subject=${encodeURIComponent(subject)}`;
-  }
-  showSimpleToast('📧 Otworzono klienta pocztowego — wklej deklarację (Ctrl+V / Cmd+V)', 'info');
-};
-
-// Kopiuje HTML jako rich text (tabela) — akceptowany przez Gmail, Outlook
-function copyRichHTMLToClipboard(htmlContent, callback) {
-  if (navigator.clipboard && window.ClipboardItem) {
-    const htmlBlob = new Blob([htmlContent], { type: 'text/html' });
-    navigator.clipboard.write([new ClipboardItem({ 'text/html': htmlBlob })])
-      .then(() => callback && callback(true))
-      .catch(() => copyRichFallback(htmlContent, callback));
-  } else {
-    copyRichFallback(htmlContent, callback);
+    setStatus('Deklaracja jest skopiowana. Wklej ją w treści wiadomości.' +
+      (client === 'outlook' ? ' Jeśli pojawi się strona Microsoftu, zaloguj się i kliknij „Otwórz jeszcze raz”.' : ''));
+    if (!recorded) recordDeclarationSend(client, mail.to);
+    recorded = true;
   }
 }
 
-// Fallback: contenteditable + execCommand('copy') — kopiuje sformatowany HTML, nie surowy tekst
-function copyRichFallback(htmlContent, callback) {
+// Kopiuje deklarację jako tabelę, a dla pól bez formatowania także jako zwykły tekst
+function copyDeclarationLetter({ html, text }, callback) {
+  if (navigator.clipboard && window.ClipboardItem) {
+    navigator.clipboard.write([new ClipboardItem({
+      'text/html': new Blob([html], { type: 'text/html' }),
+      'text/plain': new Blob([text], { type: 'text/plain' })
+    })])
+      .then(() => callback && callback(true))
+      .catch(() => copyRichFallback(html, callback));
+  } else {
+    copyRichFallback(html, callback);
+  }
+}
+
+// Zapamiętana deklaracja (cały dokument) do schowka; starsze zapisy miały style w bloku <style>,
+// więc ramki tabeli wpisujemy do komórek
+function letterFromDocument(html) {
+  const body = new DOMParser().parseFromString(html, 'text/html').body;
+  body.querySelectorAll('style, script').forEach(el => el.remove());
+  body.querySelectorAll('table:not([style*="collapse"])').forEach(el => { el.style.borderCollapse = 'collapse'; });
+  body.querySelectorAll('td').forEach(el => {
+    if (!el.style.borderTopStyle) el.style.cssText += ';border:1px solid #000;padding:6px;text-align:center';
+  });
+  const box = document.createElement('div');
+  box.style.cssText = 'position:fixed;left:-9999px;top:0;width:800px';
+  box.innerHTML = body.innerHTML;
+  document.body.appendChild(box);
+  const text = box.innerText.trim();
+  box.remove();
+  return { html: body.innerHTML.trim(), text };
+}
+
+// Bez Clipboard API: zaznaczenie i polecenie kopiowania (też tabela i tekst)
+function copyRichFallback(html, callback) {
   const el = document.createElement('div');
-  el.style.cssText = 'position:fixed;left:-9999px;top:-9999px;width:800px;';
-  el.contentEditable = 'true';
-  el.innerHTML = htmlContent;
+  el.style.cssText = 'position:fixed;left:-9999px;top:0;width:800px;background:#fff;';
+  el.innerHTML = html;
   document.body.appendChild(el);
+  let ok = false;
   try {
     const range = document.createRange();
     range.selectNodeContents(el);
     const sel = window.getSelection();
     sel.removeAllRanges();
     sel.addRange(range);
-    const ok = document.execCommand('copy');
+    ok = document.execCommand('copy');
     sel.removeAllRanges();
-    document.body.removeChild(el);
-    callback && callback(ok);
   } catch (e) {
-    document.body.removeChild(el);
-    callback && callback(false);
+    ok = false;
   }
-}
-
-function sendViaGmail() {
-  flushDeclarationRefresh(); // tabela zgodna z ostatnimi zmianami
-  const emailTo = document.getElementById('emailTo').value;
-  const childName = document.getElementById('childName').value || 'Dziecko';
-  const monthYear = getMonthYear();
-  const subject = `Deklaracja obiadowa - ${childName} - ${monthYear}`;
-  const htmlContent = generateEmailHTML();
-  showEmailPreviewPanel(htmlContent, emailTo, subject, 'gmail');
-  recordDeclarationSend('gmail', emailTo);
-}
-
-function sendViaOutlook() {
-  flushDeclarationRefresh(); // tabela zgodna z ostatnimi zmianami
-  const emailTo = document.getElementById('emailTo').value;
-  const childName = document.getElementById('childName').value || 'Dziecko';
-  const subject = `Deklaracja obiadowa - ${childName} - ${getMonthYear()}`;
-  const htmlContent = generateEmailHTML();
-  showEmailPreviewPanel(htmlContent, emailTo, subject, 'outlook');
-  recordDeclarationSend('outlook', emailTo);
-}
-
-function sendViaLocalClient() {
-  flushDeclarationRefresh(); // tabela zgodna z ostatnimi zmianami
-  const emailTo = document.getElementById('emailTo').value;
-  const childName = document.getElementById('childName').value || 'Dziecko';
-  const subject = `Deklaracja obiadowa - ${childName} - ${getMonthYear()}`;
-  const htmlContent = generateEmailHTML();
-  showEmailPreviewPanel(htmlContent, emailTo, subject, 'local');
-  recordDeclarationSend('local', emailTo);
-}
-
-// Telefon: Gmail otwarty przez mail.google.com gubił adresata i temat, a tabelę trzeba
-// było kopiować i wklejać. Link mailto otwiera aplikację poczty z adresatem, tematem
-// i treścią deklaracji (zwykły tekst: tabela jako dni tydzień po tygodniu).
-function declarationEmailText(html) {
-  const doc = new DOMParser().parseFromString(html, 'text/html');
-  const clean = text => String(text || '').replace(/\s+/g, ' ').trim();
-  const weekdays = ['pn', 'wt', 'śr', 'cz', 'pt'];
-  const lines = [];
-  const blank = () => {
-    if (lines.length && lines[lines.length - 1] !== '') lines.push('');
-  };
-  [...doc.body.children].forEach(el => {
-    if (el.classList.contains('header')) {
-      el.querySelectorAll('h2').forEach(h => lines.push(clean(h.textContent)));
-      blank();
-    } else if (el.tagName === 'P') {
-      lines.push(clean(el.textContent));
-    } else if (el.tagName === 'TABLE') {
-      blank();
-      el.querySelectorAll('tr').forEach(tr => {
-        const cells = [...tr.cells].map((td, i) => {
-          const parts = td.querySelectorAll('div');
-          return parts.length >= 2 ? `${weekdays[i] || ''} ${clean(parts[0].textContent)}: ${clean(parts[1].textContent)}`.trim() : '';
-        }).filter(Boolean);
-        if (cells.length) lines.push(cells.join('  |  '));
-      });
-      blank();
-    } else if (el.tagName === 'H4') {
-      blank();
-      lines.push(clean(el.textContent));
-    } else if (el.tagName === 'OL') {
-      [...el.children].forEach((li, i) => lines.push(`${i + 1}. ${clean(li.textContent)}`));
-      blank();
-    }
-  });
-  return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  el.remove();
+  if (callback) callback(ok);
 }
 
 function buildMailtoUrl(to, subject, body) {
   const address = String(to || '').split(/[,;\s]+/).filter(Boolean)
     .map(item => encodeURIComponent(item).replace(/%40/g, '@')).join(',');
-  return `mailto:${address}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body.replace(/\r?\n/g, '\r\n'))}`;
+  return `mailto:${address}?subject=${encodeURIComponent(subject)}` +
+    (body ? `&body=${encodeURIComponent(body.replace(/\r?\n/g, '\r\n'))}` : '');
 }
 
 // Osobna funkcja, żeby test mógł podejrzeć link zamiast otwierać pocztę
@@ -2272,42 +2289,19 @@ function openMailtoLink(url) {
   window.location.href = url;
 }
 
-function sendFromPhone() {
-  flushDeclarationRefresh(); // tabela zgodna z ostatnimi zmianami
-  const emailTo = document.getElementById('emailTo').value.trim();
-  if (!emailTo) {
-    showSimpleToast('Wpisz e-mail odbiorcy', 'info');
-    document.getElementById('emailTo').focus();
-    return;
-  }
-  const childName = document.getElementById('childName').value || 'Dziecko';
-  const subject = `Deklaracja obiadowa - ${childName} - ${getMonthYear()}`;
-  const url = buildMailtoUrl(emailTo, subject, declarationEmailText(generateEmailHTML()));
-  recordDeclarationSend('telefon', emailTo);
-  openMailtoLink(url);
-}
-
-// STARA funkcja zachowana dla kompatybilności (używana np. przez copyDeclarationTable)
-function copyHTMLToClipboard(htmlContent) {
-  copyRichHTMLToClipboard(htmlContent, null);
-}
-
-function copyHTMLFallback(htmlContent) {
-  copyRichFallback(htmlContent, null);
-}
-
-function generateEmailHTML() {
-  const childName = document.getElementById('childName').value || '';
-  const childClass = document.getElementById('childClass').value || '';
-  const healthNotes = document.getElementById('healthNotes').value || 'brak';
-  const monthYear = getMonthYear();
-  const firstCoursePrice = document.getElementById('firstCoursePrice').value;
-  const secondCoursePrice = document.getElementById('secondCoursePrice').value;
-  const totalPrice = getComboPriceValue(firstCoursePrice, secondCoursePrice);
-
-  const tableHTML = document.querySelector('#declarationTableContainer table')?.outerHTML || '';
-  
-  return generateFullHTMLEmail(childName, childClass, monthYear, firstCoursePrice, secondCoursePrice, totalPrice, healthNotes, tableHTML);
+function getDeclarationLetter() {
+  const firstPrice = document.getElementById('firstCoursePrice').value;
+  const secondPrice = document.getElementById('secondCoursePrice').value;
+  return buildDeclarationLetter({
+    childName: document.getElementById('childName').value,
+    childClass: document.getElementById('childClass').value,
+    healthNotes: document.getElementById('healthNotes').value || 'brak',
+    monthYear: getMonthYear(),
+    firstPrice,
+    secondPrice,
+    totalPrice: getComboPriceValue(firstPrice, secondPrice),
+    tableHTML: document.querySelector('#declarationTableContainer table')?.outerHTML || ''
+  });
 }
 
 // Cena "zestawu" (zupa + drugie danie tego samego dnia) - jeśli w formularzu
@@ -2380,79 +2374,9 @@ function getCurrentDate() {
   return `${day}.${month}.${year}`;
 }
 
-function generateFullHTMLEmail(childName, childClass, monthYear, firstPrice, secondPrice, totalPrice, healthNotes, tableHTML) {
-  return `
-<!DOCTYPE html>
-<html>
-<head>
-  <meta charset="utf-8">
-  <style>
-    body { 
-      font-family: 'Times New Roman', Times, serif; 
-      font-size: 12pt;
-      line-height: 1.5; 
-      color: #000; 
-      max-width: 700px; 
-      margin: 20px auto; 
-      padding: 20px;
-    }
-    .header { 
-      text-align: center; 
-      margin-bottom: 30px;
-      font-weight: bold;
-    }
-    .header h2 { 
-      font-size: 14pt; 
-      margin: 5px 0;
-      font-weight: bold;
-    }
-    table { 
-      border-collapse: collapse; 
-      width: 100%; 
-      margin: 20px 0;
-    }
-    td { 
-      border: 1px solid #000; 
-      padding: 10px; 
-      text-align: center; 
-      font-size: 11pt;
-      width: 20%;
-      height: 40px;
-    }
-  </style>
-</head>
-<body>
-  <div class="header">
-    <h2>KARTA ZGŁOSZENIA DZIECKA NA OBIADY</h2>
-    <h2>w Katolickiej Szkole Podstawowej im. św. Jana Pawła II w Gdyni</h2>
-    <h2>rok szkolny ${getSchoolYear()}</h2>
-  </div>
-
-  <p>Proszę o przyjęcie dziecka: <strong>${childName}</strong> z klasy <strong>${childClass}</strong></p>
-  <p>na obiady – <strong>${monthYear.toUpperCase()}</strong> roku</p>
-
-  <p>wpisz <strong>1</strong> – jeśli decydujesz się <strong>tylko na zupę cena – ${firstPrice} zł</strong></p>
-  <p>wpisz <strong>2</strong> – jeśli decydujesz się na <strong>drugie danie – ${secondPrice} zł</strong></p>
-  <p>wpisz <strong>3</strong> – jeśli decydujesz się na <strong>zupę i drugie danie – ${totalPrice} zł</strong></p>
-
-  ${tableHTML}
-
-  <h4>Zobowiązuję się do:</h4>
-  <ol>
-    <li>Regularnego wpłacania należności za obiady z góry gotówką – za zamówiony okres.</li>
-    <li>Wpłaty przyjmowane będą tylko do 10 dnia miesiąca za miesiąc bieżący w sekretariacie szkoły.</li>
-    <li>Zgłaszania nieobecności dziecka na obiadach najpóźniej do dnia następnego do godz. 8.00 mailem na adres: agnieszkakupczyk@katolik.info.pl</li>
-    <li>Po godz. 8.00 zgłoszenia nieobecności nie będą uwzględniane.</li>
-    <li>Tylko zgłoszone nieobecności będą odliczone przy płatności w następnym miesiącu.</li>
-    <li>Deklaracje należy składać tylko elektronicznie na adres agnieszkakupczyk@katolik.info.pl</li>
-    <li>Deklaracje na obiady należy składać do ostatniego dnia każdego miesiąca na kolejny miesiąc. Bieżący jadłospis jest wywieszany na tablicy ogłoszeń w skrzydle edukacji wczesnoszkolnej.</li>
-  </ol>
-
-  <p>Zalecenia zdrowotne: ${healthNotes}</p>
-  <p>Gdynia, ${getCurrentDate()} r.</p>
-</body>
-</html>
-  `;
+// Cały dokument z deklaracją: zapamiętana treść wysyłki w Moich deklaracjach
+function declarationDocument(data) {
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"></head><body>${buildDeclarationLetter(data).html}</body></html>`;
 }
 
 // ============================================
@@ -2594,7 +2518,7 @@ function copyTextQuietly(text) {
 
 function openGmailCompose(to, subject, body) {
   return window.open('https://mail.google.com/mail/?view=cm&fs=1' +
-    `&to=${encodeURIComponent(to)}&su=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`, '_blank');
+    `&to=${encodeURIComponent(to)}&su=${encodeURIComponent(subject)}` + (body ? `&body=${encodeURIComponent(body)}` : ''), '_blank');
 }
 
 // Podpowiedź pod przyciskami „Wyślij PDF e-mailem”
@@ -2877,6 +2801,24 @@ function buildDeclarationMime(message) {
   ].join('\r\n');
 }
 
+// Deklaracja w treści: tabela (HTML) i ta sama treść jako zwykły tekst
+function buildDeclarationLetterMime(mail) {
+  const boundary = 'obiady_' + Date.now().toString(36) + Math.random().toString(36).slice(2);
+  const part = (type, content) => ['--' + boundary, `Content-Type: ${type}; charset="UTF-8"`, 'Content-Transfer-Encoding: base64', '',
+    wrapBase64(utf8ToBase64(content))];
+  return [
+    'To: ' + mail.to,
+    'Subject: ' + encodeMailHeader(mail.subject),
+    'MIME-Version: 1.0',
+    `Content-Type: multipart/alternative; boundary="${boundary}"`,
+    '',
+    ...part('text/plain', mail.text.replace(/\r?\n/g, '\r\n')),
+    ...part('text/html', `<!DOCTYPE html><html><body>${mail.html}</body></html>`),
+    `--${boundary}--`,
+    ''
+  ].join('\r\n');
+}
+
 async function sendGmailMessage(token, mime) {
   const raw = btoa(mime).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   const response = await fetch(GMAIL_SEND.api, {
@@ -2916,6 +2858,7 @@ function setGmailDialogState(dialog, state = {}) {
     button.disabled = Boolean(state.busy || state.locked);
   });
   const status = dialog.querySelector('[data-gmail-status]');
+  // W okienku z deklaracją w treści drugi przycisk nazywa się inaczej niż „Inna poczta”
   status.textContent = state.message || '';
   status.classList.toggle('is-error', Boolean(state.error));
 }
@@ -2935,18 +2878,22 @@ function handleGmailFailure(dialog, error) {
   setGmailDialogState(dialog, { message: describeGmailError(error), error: true });
 }
 
-function openGmailSendDialog(withSignature, input) {
-  const to = getDeclarationRecipient();
-  const { subject, body } = declarationPdfMail(input);
+// `letter` (z readDeclarationMail): deklaracja w treści wiadomości zamiast PDF w załączniku
+function openGmailSendDialog(withSignature, input, letter = null) {
+  const to = letter ? letter.to : getDeclarationRecipient();
+  const { subject, body } = letter ? { subject: letter.subject, body: letter.text } : declarationPdfMail(input);
   const account = getGmailAccount();
   const html = `
     <h3 class="app-dialog-title">Wysłać deklarację z Gmaila?</h3>
     <dl class="gmail-send-summary">
       <dt>Do</dt><dd>${escapeHtml(to)}</dd>
       <dt>Temat</dt><dd>${escapeHtml(subject)}</dd>
-      <dt>Załącznik</dt><dd>${withSignature ? 'deklaracja w PDF z podpisem' : 'deklaracja w PDF'}</dd>
+      ${letter
+        ? `<dt>Dziecko</dt><dd>${letter.childName ? escapeHtml([letter.childName, letter.childClass].filter(Boolean).join(', ')) : '<strong>nie wpisano imienia i nazwiska</strong>'}</dd>`
+        : `<dt>Załącznik</dt><dd>${withSignature ? 'deklaracja w PDF z podpisem' : 'deklaracja w PDF'}</dd>`}
       <dt>Od</dt><dd data-gmail-from>${escapeHtml(account || GMAIL_ANY_ACCOUNT)}</dd>
     </dl>
+    ${letter ? `<div class="mail-preview" tabindex="0" aria-label="Podgląd wiadomości">${letter.html}</div>` : ''}
     <p class="gmail-send-note">${account
       ? 'Kopię wiadomości znajdziesz w „Wysłanych” w Gmailu.'
       : 'Za pierwszym razem Google poprosi o zgodę na wysyłanie e-maili w Twoim imieniu. Strona nie widzi Twojej poczty ani hasła. Jeśli Google ostrzeże, że aplikacja nie jest zweryfikowana, kliknij „Zaawansowane” i przejdź dalej. Kopię wiadomości znajdziesz w „Wysłanych”.'}</p>
@@ -2960,12 +2907,13 @@ function openGmailSendDialog(withSignature, input) {
   const message = { to, subject, body };
   const dialog = openAppDialog(GMAIL_DIALOG, html, action => {
     if (action === 'other') {
-      sendDeclarationPdf(withSignature, { skipGmail: true });
+      if (!letter) sendDeclarationPdf(withSignature, { skipGmail: true });
+      else openPasteMail(isPhoneLayout() ? 'telefon' : 'gmail', letter);
       return false;
     }
     if (action === 'send' || action === 'switch') {
       if (dialog.querySelector('[data-action="send"]').disabled) return true;
-      startGmailSend(dialog, withSignature, input, message, action === 'switch');
+      startGmailSend(dialog, withSignature, input, message, action === 'switch', letter);
       return true;
     }
     return false;
@@ -2985,7 +2933,7 @@ function openGmailSendDialog(withSignature, input) {
   );
 }
 
-function startGmailSend(dialog, withSignature, input, message, otherAccount) {
+function startGmailSend(dialog, withSignature, input, message, otherAccount, letter = null) {
   const run = ++gmailSendRun;
   if (otherAccount) {
     // Zapamiętane konto zostaje, dopóki nowe nie wyśle wiadomości
@@ -3000,7 +2948,7 @@ function startGmailSend(dialog, withSignature, input, message, otherAccount) {
     tokenPromise = Promise.reject(error);
   }
   // PDF powstaje, kiedy rodzic klika w oknie Google
-  const pdfPromise = buildDeclarationPdf(input);
+  const pdfPromise = letter ? Promise.resolve(null) : buildDeclarationPdf(input);
   pdfPromise.catch(() => {});
   setGmailDialogState(dialog, { busy: true, message: cached ? 'Wysyłam deklarację...' : 'Dokończ w oknie Google...' });
 
@@ -3019,7 +2967,9 @@ function startGmailSend(dialog, withSignature, input, message, otherAccount) {
     try {
       const pdf = await pdfPromise;
       if (run !== gmailSendRun || !dialog.isConnected) return;
-      const mime = buildDeclarationMime({ ...message, fileName: pdf.fileName, pdf: new Uint8Array(pdf.doc.output('arraybuffer')) });
+      const mime = letter
+        ? buildDeclarationLetterMime(letter)
+        : buildDeclarationMime({ ...message, fileName: pdf.fileName, pdf: new Uint8Array(pdf.doc.output('arraybuffer')) });
       await sendGmailMessage(token, mime);
     } catch (error) {
       handleGmailFailure(dialog, error);
@@ -3027,7 +2977,7 @@ function startGmailSend(dialog, withSignature, input, message, otherAccount) {
     }
     const account = await accountPromise;
     if (account) setGmailAccount(account);
-    recordDeclarationSend(withSignature ? 'pdf-podpis-gmail' : 'pdf-gmail', message.to);
+    recordDeclarationSend(letter ? 'gmail' : withSignature ? 'pdf-podpis-gmail' : 'pdf-gmail', message.to);
     closeAppDialog(GMAIL_DIALOG);
     showSimpleToast(`✅ Deklaracja wysłana do ${message.to}${account ? ' z konta ' + account : ''}. Kopia jest w „Wysłanych” w Gmailu.`, 'success');
   })();
@@ -4965,8 +4915,8 @@ function recordDeclarationSend(method, to) {
   const secondPrice = document.getElementById('secondCoursePrice')?.value || '';
   const tableHTML = document.querySelector('#declarationTableContainer table')?.outerHTML || '';
   const html = tableHTML
-    ? generateFullHTMLEmail(child.name, child.cls, getMonthYear(), firstPrice, secondPrice,
-        getComboPriceValue(firstPrice, secondPrice), child.health, tableHTML)
+    ? declarationDocument({ childName: child.name, childClass: child.cls, healthNotes: child.health, monthYear: getMonthYear(),
+        firstPrice, secondPrice, totalPrice: getComboPriceValue(firstPrice, secondPrice), tableHTML })
     : null;
   saveDeclarationSnapshot({ method, to, html });
 }
@@ -5322,7 +5272,7 @@ function showArchivedDeclaration(key, index) {
     const action = event.target.dataset.action;
     if (action === 'close' || event.target === viewer) viewer.remove();
     if (action === 'copy') {
-      copyRichHTMLToClipboard(send.html, ok => showSimpleToast(ok ? 'Deklaracja skopiowana' : 'Nie udało się skopiować', ok ? 'success' : 'error'));
+      copyDeclarationLetter(letterFromDocument(send.html), ok => showSimpleToast(ok ? 'Deklaracja skopiowana' : 'Nie udało się skopiować', ok ? 'success' : 'error'));
     }
   });
   document.body.appendChild(viewer);

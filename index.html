@@ -22,7 +22,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400..800&display=swap" rel="stylesheet">
   <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
   <link rel="stylesheet" href="https://unpkg.com/tippy.js@6/dist/tippy.css">
-  <link rel="stylesheet" href="styles.css?v=21181d46c2">
+  <link rel="stylesheet" href="styles.css?v=05c9559e62">
 </head>
 
 <body>
@@ -521,19 +521,19 @@ if (sessionStorage.getItem(KLUCZ_SESJI) !== 'true') {
             </div>
           </div>
 
-          <!-- Telefon: gotowa wiadomość w aplikacji poczty, wystarczy nacisnąć „Wyślij” -->
+          <!-- Telefon: wysyłka z Gmaila po podglądzie, deklaracja z tabelą w treści -->
           <div class="phone-send only-mobile-block">
-            <button type="button" class="btn btn-primary w-100" onclick="sendFromPhone()">
-              <svg class="icon"><use href="#i-mail"/></svg>Otwórz gotową wiadomość
+            <button type="button" class="btn btn-primary w-100" onclick="sendViaGmail()">
+              <svg class="icon"><use href="#i-mail"/></svg>Wyślij z Gmaila
             </button>
-            <p class="phone-send-note">Otworzy się aplikacja poczty (np. Gmail) z adresatem, tematem i treścią deklaracji. Sprawdź i naciśnij „Wyślij”.</p>
+            <p class="phone-send-note">Najpierw zobaczysz podgląd: mail wygląda jak deklaracja szkoły, z tabelą. Wyjdzie dopiero po Twoim potwierdzeniu.</p>
           </div>
 
-          <p class="form-label mt-3"><span class="only-desktop">Wybierz program pocztowy</span><span class="only-mobile">Albo skopiuj tabelę i wklej ją w wiadomości sam</span></p>
+          <p class="form-label mt-3"><span class="only-desktop">Wybierz program pocztowy</span><span class="only-mobile">Albo wybierz inaczej</span></p>
           <div class="d-flex gap-2 flex-wrap">
-            <button class="btn btn-soft" onclick="sendViaGmail()">Gmail</button>
-            <button class="btn btn-soft" onclick="sendViaOutlook()">Outlook Web</button>
-            <button class="btn btn-soft" onclick="sendViaLocalClient()">Program lokalny</button>
+            <button class="btn btn-soft only-desktop" onclick="sendViaGmail()">Gmail</button>
+            <button class="btn btn-soft only-desktop" onclick="sendViaOutlook()">Outlook Web</button>
+            <button class="btn btn-soft" onclick="sendViaLocalClient()"><span class="only-desktop">Program lokalny</span><span class="only-mobile">Inna poczta</span></button>
           </div>
 
           <!-- Deklaracja jako plik PDF w załączniku (CZĘŚĆ 10 w script.js) -->
@@ -620,7 +620,7 @@ if (sessionStorage.getItem(KLUCZ_SESJI) !== 'true') {
       <details class="privacy-note" id="prywatnosc">
         <summary>Prywatność i statystyki</summary>
         <p>Dane dziecka, zaznaczenia i „Moje deklaracje” (razem z zaznaczonymi nieobecnościami) zostają w tej przeglądarce.<span data-account-note> Jeśli zalogujesz się kontem Google (ikona chmurki, to dobrowolne), te same dane zapisują się też w ukrytym folderze tej strony na Twoim Dysku Google, żeby były na każdym Twoim urządzeniu: strona nie widzi reszty Dysku, a serwer strony ich nie dostaje. Usuniesz je w okienku „Konto Google” albo w ustawieniach Dysku Google (Zarządzaj aplikacjami).</span> Na serwer trafiają tylko wczytane pliki z jadłospisem (wspólna lista „Ostatnio wczytane”). Deklarację wysyłasz sam, swoją pocztą albo jako PDF.</p>
-        <p>Przy wysyłce z Gmaila (deklaracja w PDF, odwołanie obiadu) wiadomość idzie z Twojej przeglądarki prosto do Google, z Twojego konta. Strona dostaje od Google tylko zgodę na wysłanie e-maila (ważną około godziny, zostaje w otwartej karcie) i adres konta, który zapamiętuje ta przeglądarka, żeby następnym razem nie pytać o konto. Strona nie czyta Twojej poczty, a serwer strony nic z tego nie zapisuje.</p>
+        <p>Przy wysyłce z Gmaila (deklaracja w PDF albo w treści, odwołanie obiadu) wiadomość idzie z Twojej przeglądarki prosto do Google, z Twojego konta. Strona dostaje od Google tylko zgodę na wysłanie e-maila (ważną około godziny, zostaje w otwartej karcie) i adres konta, który zapamiętuje ta przeglądarka, żeby następnym razem nie pytać o konto. Strona nie czyta Twojej poczty, a serwer strony nic z tego nie zapisuje.</p>
         <p>Do statystyk przy każdym wejściu zapisujemy: datę i godzinę, adres IP z wyzerowaną końcówką, przybliżone miasto i dostawcę internetu (ustala je usługa ip-api.com na podstawie adresu IP), system, przeglądarkę, rozdzielczość ekranu, język, stronę, z której przychodzisz, i czas wizyty. Liczymy też anonimowo, z których funkcji ktoś skorzystał (bez treści i danych dziecka), i zbieramy opisy błędów strony. Przy wgraniu pliku z jadłospisem zapisujemy jego nazwę, rozmiar, odcisk zawartości (do porównania wersji), wynik wczytania i z jakiego urządzenia go wgrano. Strona nie używa ciasteczek reklamowych ani śledzących.</p>
         <p>Wpisy o wizytach i wgranych plikach usuwamy po 13 miesiącach, opisy błędów po 6 miesiącach, a liczniki funkcji (bez danych o osobach) po 25 miesiącach. Statystyki służą tylko do poprawiania strony.</p>
       </details>
@@ -640,7 +640,7 @@ if (sessionStorage.getItem(KLUCZ_SESJI) !== 'true') {
 
   <!-- jsPDF, fonts.js i Tippy ładują się dopiero wtedy,
        gdy są potrzebne (patrz loadScriptOnce w script.js) -->
-  <script src="script.js?v=a26dc2cefd" onerror="console.error('❌ BŁĄD: script.js nie załadował się!')"></script>
+  <script src="script.js?v=c286123eb7" onerror="console.error('❌ BŁĄD: script.js nie załadował się!')"></script>
 </body>
 
 </html>

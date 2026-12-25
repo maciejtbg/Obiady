@@ -1591,28 +1591,6 @@ body.dark-theme .icon-moon {
    OKNA TWORZONE W SCRIPT.JS
    ============================================ */
 
-#emailPreviewPanel {
-  -webkit-backdrop-filter: blur(4px);
-  backdrop-filter: blur(4px);
-}
-
-#emailPreviewPanel > div {
-  border-radius: var(--radius-lg) !important;
-}
-
-#emailPreviewPanel > div > div:first-child {
-  background: var(--primary-grad) !important;
-}
-
-#copyRichBtn,
-#openClientBtn {
-  border-radius: 12px !important;
-}
-
-#copyRichBtn {
-  background: var(--primary) !important;
-}
-
 /* Powiadomienia (showSimpleToast) */
 #toastStack {
   position: fixed;
@@ -1755,6 +1733,13 @@ body.dark-theme .app-toast {
     -webkit-backdrop-filter: blur(12px);
     backdrop-filter: blur(12px);
     box-shadow: 0 16px 36px -12px rgba(0, 0, 0, 0.35);
+    transition: opacity 0.2s, transform 0.2s, visibility 0.2s;
+  }
+
+  .mobile-bar.is-away {
+    opacity: 0;
+    visibility: hidden;
+    transform: translateY(16px);
   }
 
   .mobile-bar-total {
@@ -1795,9 +1780,22 @@ body.dark-theme .app-toast {
   }
 }
 
-@media (max-width: 400px) {
+@media (max-width: 480px) {
   .brand-sub {
     display: none;
+  }
+}
+
+/* Wąski telefon: obok czterech ikon tytuł się nie mieści, zostaje logo
+   (nazwa strony jest w nagłówku niżej, a czytniki ekranu nadal ją czytają) */
+@media (max-width: 400px) {
+  .brand-text {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
 }
 
@@ -2523,7 +2521,7 @@ body.dark-theme .app-toast {
   gap: 6px;
 }
 
-/* Telefon: gotowa wiadomość w aplikacji poczty */
+/* Telefon: wysyłka z Gmaila */
 .phone-send {
   margin-top: 16px;
 }
@@ -2623,6 +2621,28 @@ body.dark-theme .gmail-send-status.is-error {
   margin-top: 8px;
   padding-left: 0;
   font-size: 0.85rem;
+}
+
+/* Podgląd deklaracji w treści e-maila: biała kartka także w ciemnym motywie */
+.mail-preview {
+  max-height: 34vh;
+  margin: 0 0 12px;
+  padding: 4px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: #fff;
+  color: #000;
+}
+
+.paste-steps {
+  margin: 0 0 12px;
+  padding-left: 20px;
+  font-size: 0.92rem;
+}
+
+.paste-steps li {
+  margin-bottom: 4px;
 }
 
 /* Ściągawka na ten tydzień (CZĘŚĆ 21) */
